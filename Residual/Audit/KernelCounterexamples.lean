@@ -6,18 +6,32 @@ import Residual.Kernel.Effect
 /-!
   Residual/Audit/KernelCounterexamples.lean
   ============================================
-  Machine-checked counterexamples for `Residual/Kernel/*`:
-    1. `flat_collapse_erases_shape_unsound` (`RefTy`)
-    2. `open_intro_allows_forgery` (`Boundary`)
-    3. `negative_seal_cannot_be_erasable_refinement` (`RefTy × Boundary`)
-    4. `array_isArray_breaks_list_naturality` (`Boundary`)
-    5. `reusable_closure_capture_double_charges` (`Affine`)
-    6. `interruptible_bracket_semantics_leaks` & `release_before_acquire_breaks_prefixSafe` (`Effect`)
+  Machine-checked single-hypothesis-drop counterexamples for `Residual/Kernel/*`.
+
+  Audited hypothesis mapping (each row drops/violates the stated condition while preserving
+  the remaining hypotheses of the target theorem; only the rows listed here are claimed):
+
+  | Kernel Theorem | Dropped / Violated Hypothesis | Counterexample Theorem |
+  |---|---|---|
+  | `hasRefTy_meet` | Flat collapse ignoring `SS.meet` on `shape` | `flat_collapse_erases_shape_unsound` |
+  | `positive_seal_integrity` | Drop `hIntroOnlyOwner` (keep `OwnerGatesValid`) | `open_intro_allows_forgery` |
+  | `positive_seal_integrity` | Drop `OwnerGatesValid` (keep `hIntroOnlyOwner`) | `unchecked_owner_gate_violates_seal` |
+  | `secret_cannot_leak_to_int` | Drop `hElimOnlyRunner` (keep `m ≠ runner`) | `open_elim_leaks_secret` |
+  | `secret_cannot_leak_to_int` | Drop `m ≠ runner` (keep `hElimOnlyRunner`) | `runner_module_can_observe_secret` |
+  | `bisealed_adt_representation_independence` | Drop `hIntro` (keep `hElim`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_intro_breaks_rep_indep` |
+  | `bisealed_adt_representation_independence` | Drop `hElim` (keep `hIntro`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_elim_breaks_rep_indep` |
+  | `bisealed_adt_representation_independence` | Drop `m ≠ owner` (keep `hIntro`, `hElim`, `hOpRel`, `hxRel`) | `bisealed_owner_module_breaks_rep_indep` |
+  | `free_theorem_list_naturality` | Add runtime `headIsArray` type reflection (`ReflectProg`) | `runtime_isList_breaks_list_naturality` |
+  | `affine_no_double_consume` | Drop closure `Once`-capture check (`hCap`) | `reusable_closure_capture_double_charges` |
+  | `effect_resource_conservation` | Drop uninterruptible `bracket` release (`[P]`) | `interruptible_bracket_semantics_leaks` |
+  | `effect_resource_conservation` | Drop `PrefixSafe` from `Balanced ∧ PrefixSafe` | `release_before_acquire_breaks_prefixSafe` |
 
   Layer: `Audit` (isolates counterexample witnesses and alternative broken semantics).
 -/
 
 namespace Residual.Audit
+
+/-! ### 1. `RefTy`: Intersection Soundness -/
 
 /-- Collapsing `(num, [range]) ⊓ (other, [])` to `(num, [range])` violates intersection soundness. -/
 theorem flat_collapse_erases_shape_unsound :
@@ -35,7 +49,9 @@ theorem flat_collapse_erases_shape_unsound :
   · rintro ⟨h, _⟩; cases h
   · rintro ⟨⟨_, h2⟩, _⟩; cases h2
 
-/-- Allowing unrestricted `canIntro` lets `"attacker"` mint `-1` violating `n > 0`. -/
+/-! ### 2. `Boundary`: Positive Seal Hypotheses (`hIntroOnlyOwner`, `OwnerGatesValid`) -/
+
+/-- Dropping `hIntroOnlyOwner` (while keeping `OwnerGatesValid`) lets `"attacker"` mint `-1`. -/
 theorem open_intro_allows_forgery :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ _ => true }
     let P : ∀ τ, SemTy (fun _ => Int) τ → Prop :=
@@ -48,38 +64,146 @@ theorem open_intro_allows_forgery :
     exact ⟨trivial, fun h => absurd h (by decide)⟩
   · show ¬ ((-1 : Int) > 0); omega
 
-/-- Placing a Negative Seal in erasable `RefTy.refs` instead of an opaque `.box` exposes the
-    underlying shape via `eraseRef_sound`, letting `"app"` (`≠ "runner"`) distinguish `1 ≠ 2`. -/
-theorem negative_seal_cannot_be_erasable_refinement :
-    let SS : ShapeSystem Int (Int → Prop) :=
-      { hasShape := fun v s => s v
-        meet := fun s₁ s₂ v => s₁ v ∧ s₂ v
-        hasShape_meet := fun _ _ _ => Iff.rfl }
-    let RS : RefSystem Int Tag := { satisfies := fun _ _ => True }
-    let badSecretTy : RefTy (Int → Prop) Tag := ⟨fun _ => True, ["Secret"]⟩
-    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
-    HasRefTy SS RS (1 : Int) badSecretTy ∧
-    HasRefTy SS RS (2 : Int) badSecretTy ∧
-    SS.hasShape (1 : Int) badSecretTy.shape ∧
-    SS.hasShape (2 : Int) badSecretTy.shape ∧
+/-- Dropping `OwnerGatesValid` (while keeping `hIntroOnlyOwner`) lets `"owner"` mint `-1`. -/
+theorem unchecked_owner_gate_violates_seal :
+    let pol : BoundaryPolicy := { canIntro := fun _ m => m == "owner", canElim := fun _ _ => true }
+    let P : ∀ τ, SemTy (fun _ => Int) τ → Prop :=
+      fun τ v => match τ, v with | .int, n => n > 0 | _, _ => True
+    (∀ mod, pol.canIntro "Positive" mod = true → mod = "owner") ∧
+    ∃ (e : Term pol "owner" [] (.box "Positive" .int)),
+      ¬ P .int (denote (ρ := fun _ => Int) (τ := .box "Positive" .int) e ()) := by
+  refine ⟨fun mod h => by simpa using h, .wrap "Positive" rfl (.litInt (-1)), ?_⟩
+  show ¬ ((-1 : Int) > 0); omega
+
+/-! ### 3. `Boundary`: Negative Seal Hypotheses (`hElimOnlyRunner`, `m ≠ runner`) -/
+
+/-- Dropping `hElimOnlyRunner` (while keeping `"app" ≠ "runner"`) lets `"app"` unwrap a concrete
+    `Box "Secret" .int` and distinguish `1 ≠ 2`. -/
+theorem open_elim_leaks_secret :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ _ => true }
     ("app" : Mod) ≠ "runner" ∧
-    ∃ (f : Term pol "app" [] (.arr .int .int)),
-      denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 := by
-  intro SS RS badSecretTy pol
-  have h1 : HasRefTy SS RS (1 : Int) badSecretTy := ⟨trivial, fun _ _ => trivial⟩
-  have h2 : HasRefTy SS RS (2 : Int) badSecretTy := ⟨trivial, fun _ _ => trivial⟩
-  exact ⟨h1, h2, eraseRef_sound SS RS 1 badSecretTy h1, eraseRef_sound SS RS 2 badSecretTy h2,
-         by decide, .lam (.var .here), by decide⟩
+    ∃ (f : Term pol "app" [] (.arr (.box "Secret" .int) .int)),
+      denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 :=
+  ⟨by decide, .lam (.unwrap "Secret" rfl (.var .here)), by decide⟩
 
-/-- Runtime `Array.isArray` inspection violates list naturality `(g xs).map h = g (xs.map h)`. -/
-theorem array_isArray_breaks_list_naturality :
-    ∃ (g_Int : List Int → List Int) (g_List : List (List Int) → List (List Int))
-      (h : Int → List Int) (xs : List Int),
-      (g_Int xs).map h ≠ g_List (xs.map h) :=
-  ⟨fun l => l, fun _ => [], fun n => [n], [1], by decide⟩
+/-- Dropping `m ≠ runner` (while keeping `hElimOnlyRunner`) lets `"runner"` unwrap
+    `Box "Secret" .int` and distinguish `1 ≠ 2`. -/
+theorem runner_module_can_observe_secret :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
+    (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
+    ∃ (f : Term pol "runner" [] (.arr (.box "Secret" .int) .int)),
+      denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 :=
+  ⟨fun mod h => by simpa using h, .lam (.unwrap "Secret" rfl (.var .here)), by decide⟩
 
-/-- Capturing a `Once` token inside a reusable closure evaluates to `[42, 42]` (count = 2)
-    and is rejected by `Affine.HasAType` under every type `τ`. -/
+/-! ### 4. `Boundary`: Bi-Sealed ADT Hypotheses (`hIntro`, `hElim`, `m ≠ owner`) -/
+
+@[reducible] private def shiftedRel :
+    ∀ τ', SemTy (fun _ => Int) τ' → SemTy (fun _ => Int) τ' → Prop
+  | .int, v₁, v₂ => v₁ = v₂ + 1000
+  | _,    v₁, v₂ => v₁ = v₂
+
+/-- Dropping `hIntro` (while keeping `hElim`, `"app" ≠ "owner"`, `hOpRel`, and `hxRel`) lets
+    `"app"` forge an unshifted `wrap "Counter" 0`, breaking `bisealed_adt_representation_independence`. -/
+theorem bisealed_open_intro_breaks_rep_indep :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "owner" }
+    let op₁ : Int → Int := fun a => a - 1000
+    let op₂ : Int → Int := fun a => a
+    (∀ mod, pol.canElim "Counter" mod = true → mod = "owner") ∧
+    ("app" : Mod) ≠ "owner" ∧
+    (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
+    shiftedRel .int 1000 0 ∧
+    ∃ (client : Term pol "app" []
+        (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
+      denote (ρ := fun _ => Int) client () op₁ 1000 ≠
+      denote (ρ := fun _ => Int) client () op₂ 0 := by
+  intro pol op₁ op₂
+  refine ⟨fun mod h => by simpa [pol] using h, by decide,
+          fun (a₁ : Int) (a₂ : Int) (h : a₁ = a₂ + 1000) => by dsimp [op₁, op₂]; omega,
+          rfl,
+          .lam (.lam (.app (.var (.there .here)) (.wrap "Counter" rfl (.litInt 0)))),
+          by decide⟩
+
+/-- Dropping `hElim` (while keeping `hIntro`, `"app" ≠ "owner"`, `hOpRel`, and `hxRel`) lets
+    `"app"` unwrap `Box "Counter" .int` directly, breaking `bisealed_adt_representation_independence`. -/
+theorem bisealed_open_elim_breaks_rep_indep :
+    let pol : BoundaryPolicy := { canIntro := fun _ m => m == "owner", canElim := fun _ _ => true }
+    let op₁ : Int → Int := fun a => a - 1000
+    let op₂ : Int → Int := fun a => a
+    (∀ mod, pol.canIntro "Counter" mod = true → mod = "owner") ∧
+    ("app" : Mod) ≠ "owner" ∧
+    (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
+    shiftedRel .int 1000 0 ∧
+    ∃ (client : Term pol "app" []
+        (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
+      denote (ρ := fun _ => Int) client () op₁ 1000 ≠
+      denote (ρ := fun _ => Int) client () op₂ 0 := by
+  intro pol op₁ op₂
+  refine ⟨fun mod h => by simpa [pol] using h, by decide,
+          fun (a₁ : Int) (a₂ : Int) (h : a₁ = a₂ + 1000) => by dsimp [op₁, op₂]; omega,
+          rfl,
+          .lam (.lam (.unwrap "Counter" rfl (.var .here))),
+          by decide⟩
+
+/-- Dropping `m ≠ owner` (while keeping `hIntro`, `hElim`, `hOpRel`, and `hxRel`) lets `"owner"`
+    unwrap `Box "Counter" .int` directly, distinguishing `1000 ≠ 0`. -/
+theorem bisealed_owner_module_breaks_rep_indep :
+    let pol : BoundaryPolicy :=
+      { canIntro := fun _ m => m == "owner", canElim := fun _ m => m == "owner" }
+    let op₁ : Int → Int := fun a => a - 1000
+    let op₂ : Int → Int := fun a => a
+    (∀ mod, pol.canIntro "Counter" mod = true → mod = "owner") ∧
+    (∀ mod, pol.canElim "Counter" mod = true → mod = "owner") ∧
+    (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
+    shiftedRel .int 1000 0 ∧
+    ∃ (client : Term pol "owner" []
+        (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
+      denote (ρ := fun _ => Int) client () op₁ 1000 ≠
+      denote (ρ := fun _ => Int) client () op₂ 0 := by
+  intro pol op₁ op₂
+  refine ⟨fun mod h => by simpa [pol] using h, fun mod h => by simpa [pol] using h,
+          fun (a₁ : Int) (a₂ : Int) (h : a₁ = a₂ + 1000) => by dsimp [op₁, op₂]; omega,
+          rfl,
+          .lam (.lam (.unwrap "Counter" rfl (.var .here))),
+          by decide⟩
+
+/-! ### 5. `Boundary`: Runtime Type Inspection (`headIsArray`) Breaks List Naturality -/
+
+inductive DynVal where
+  | int  (n : Int)
+  | list (xs : List DynVal)
+
+def DynVal.isArray : DynVal → Bool
+  | .int _  => false
+  | .list _ => true
+
+inductive ReflectCond where
+  | headIsArray
+
+/-- Minimal list calculus extending identity/empty lists with runtime `Array.isArray(xs[0])`. -/
+inductive ReflectProg where
+  | var
+  | nil
+  | ite (c : ReflectCond) (t f : ReflectProg)
+
+def evalReflect : ReflectProg → List DynVal → List DynVal
+  | .var, xs => xs
+  | .nil, _  => []
+  | .ite .headIsArray t f, xs =>
+      match xs with
+      | hd :: _ => if hd.isArray then evalReflect t xs else evalReflect f xs
+      | []      => evalReflect f xs
+
+/-- Evaluating the single program `xs.length > 0 && Array.isArray(xs[0]) ? [] : xs`
+    at `[1]` vs. `[[1]]` breaks `(eval p xs).map h = eval p (xs.map h)`. -/
+theorem runtime_isList_breaks_list_naturality :
+    let badProg : ReflectProg := .ite .headIsArray .nil .var
+    let h : DynVal → DynVal := fun v => .list [v]
+    let xs : List DynVal := [.int 1]
+    (evalReflect badProg xs).map h ≠ evalReflect badProg (xs.map h) := by
+  intro badProg h xs heq; cases heq
+
+/-! ### 6. `Affine`: Reusable Closure Capturing `Once` Double-Charges -/
+
 def doubleChargeBug : Affine.AExpr :=
   .letIn (.tok 42)
     (.letIn (.lam (.consume (.var 1)))
@@ -101,7 +225,7 @@ theorem reusable_closure_capture_double_charges :
         have h0 := hCap 0 .once rfl rfl
         simp [Affine.maxUses] at h0
 
-/-! ### Buggy Alternative Operational Semantics (`InterruptibleExec`) vs. `Effect.Exec` -/
+/-! ### 7. `Effect`: `InterruptibleExec` vs. `Effect.Exec` & `PrefixSafe` -/
 
 /-- Alternative operational semantics identical to `Effect.Exec` except that cancellation
     inside `bracket` skips `.release r` (`bracket_cancel_skip_release`). -/
@@ -115,9 +239,6 @@ inductive InterruptibleExec {Ext Res : Type} :
       InterruptibleExec u .cancelled tr_u →
       InterruptibleExec (.bracket r u) .cancelled ([.acquire r] ++ tr_u)
 
-/-- Side-by-side semantic comparison on `.bracket "dbConn" (.ext "stripe.charge")`:
-    `InterruptibleExec` leaks `"dbConn"` on cancellation, whereas `Effect.Exec` preserves
-    `Balanced ∧ PrefixSafe` on every execution. -/
 theorem interruptible_bracket_semantics_leaks :
     let prog : Effect.Eff String String := .bracket "dbConn" (.ext "stripe.charge")
     (∃ tr, InterruptibleExec prog .cancelled tr ∧ ¬ Effect.Balanced tr) ∧
@@ -130,7 +251,6 @@ theorem interruptible_bracket_semantics_leaks :
   have h := hb "dbConn"
   simp at h
 
-/-- Releasing before acquiring satisfies `Balanced` (`1 = 1`) yet violates `PrefixSafe`. -/
 theorem release_before_acquire_breaks_prefixSafe :
     Effect.Balanced (Ext := String) (Res := String) [.release "dbConn", .acquire "dbConn"] ∧
     ¬ Effect.PrefixSafe (Ext := String) (Res := String) [.release "dbConn", .acquire "dbConn"] := by

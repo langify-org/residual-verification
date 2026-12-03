@@ -54,12 +54,6 @@ theorem eraseRef_sound {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R
     SS.hasShape v τ.shape :=
   h.1
 
-/-- Structural invariants over `shape` are invariant under attached refinements. -/
-theorem refinement_independence {S R : Type} (Inv : S → Prop)
-    (τ : RefTy S R) (extra : List R) :
-    Inv (RefTy.mk τ.shape (τ.refs ++ extra)).shape ↔ Inv τ.shape :=
-  Iff.rfl
-
 /-- Subtyping factors into structural subtyping and refinement entailment. -/
 theorem subtyping_orthogonal {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
     (τ₁ τ₂ : RefTy S R)

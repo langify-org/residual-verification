@@ -3,11 +3,12 @@
   ================================
   Total higher-order polymorphic single-module calculus with a 2-bit `BoundaryPolicy`
   (`canIntro`, `canElim`) and a binary logical relation (`fundamental_theorem`) deriving:
-    1. Pair and list parametricity (`free_theorem_pair_identity`, `free_theorem_list_naturality`)
+    1. Pair, list, and abstract-type parametricity (`free_theorem_pair_identity`,
+       `free_theorem_list_naturality`, `free_theorem_abstract_rep_independence`)
     2. Positive seal invariant preservation (`positive_seal_open`, `positive_seal_integrity`)
        covering both dynamic guarded `trySeal` and context-aware `wrap` (`EnvBoxValid`)
     3. Negative seal non-interference and selective declassification (`m ≠ runner` suffices)
-    4. Bi-sealed ADT representation independence (`m ≠ owner` suffices)
+    4. Bi-sealed ADT representation independence over a shared carrier (`m ≠ owner` suffices)
 
   Layer: `Kernel` (zero internal imports).
   Note: Cross-module linking is handled externally via `SemEnv` and `Bridge/ModularBoundary.lean`
@@ -356,6 +357,29 @@ theorem free_theorem_list_naturality
     hG xs (xs.map h) (by dsimp [SemTy, Rel, Rvar, ρ₁, ρ₂]; exact hIn)
   exact listRel_graph_eq_map h hOut
 
+/-- Abstract-type representation independence across distinct host carriers (`Int × Int` vs `Int`)
+    derived from `.tvar` parametricity alone (independent of `.box` policy bits). -/
+theorem free_theorem_abstract_rep_independence
+    {pol : BoundaryPolicy} {m : Mod}
+    (client : Term pol m []
+      (.arr (.arr (.tvar "Rep") .int) (.arr (.tvar "Rep") .int))) :
+    let ρ₁ : String → Type := fun x => if x = "Rep" then Int × Int else Int
+    let ρ₂ : String → Type := fun _ => Int
+    let getCents₁ : Int × Int → Int := fun p => p.1 * 100 + p.2
+    let getCents₂ : Int → Int := fun c => c
+    denote (ρ := ρ₁) client () getCents₁ (12, 34) =
+    denote (ρ := ρ₂) client () getCents₂ 1234 := by
+  intro ρ₁ ρ₂ getCents₁ getCents₂
+  let Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop := fun x =>
+    if hx : x = "Rep" then hx ▸ (fun (p : Int × Int) (c : Int) => p.1 * 100 + p.2 = c)
+    else fun _ _ => True
+  let Rbox : BoxRel ρ₁ ρ₂ := fun _ _ inner => inner
+  have hResp : RespectsRel Rvar Rbox client :=
+    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
+      client (AllGates.trivial client)
+  have hC := fundamental_theorem Rvar Rbox client hResp () () trivial
+  exact hC getCents₁ getCents₂ (fun _ _ ha => ha) (12, 34) 1234 (by show (12 : Int) * 100 + 34 = 1234; omega)
+
 /-! ## 6. Positive Seal Integrity (`trySeal` + Context-Aware `EnvBoxValid` `wrap`) -/
 
 abbrev PosBoxRel {ρ : String → Type} (B : Tag) (P : ∀ τ, SemTy ρ τ → Prop) : BoxRel ρ ρ :=
@@ -608,27 +632,5 @@ theorem bisealed_adt_representation_independence
   have hC := fundamental_theorem (fun _ a b => a = b) (ADTBoxRel T R_ADT) client hResp () () trivial
   exact hC op₁ op₂ (fun a₁ a₂ ha => hOpRel a₁ a₂ (by simpa [Rel, ADTBoxRel] using ha))
            x₁ x₂ (by simp [Rel, ADTBoxRel, hxRel])
-
-theorem money_cross_type_rep_independence
-    {pol : BoundaryPolicy} {m : Mod}
-    (client : Term pol m []
-      (.arr (.arr (.box "Money" (.tvar "Rep")) .int)
-            (.arr (.box "Money" (.tvar "Rep")) .int))) :
-    let ρ₁ : String → Type := fun x => if x = "Rep" then Int × Int else Int
-    let ρ₂ : String → Type := fun _ => Int
-    let getCents₁ : Int × Int → Int := fun p => p.1 * 100 + p.2
-    let getCents₂ : Int → Int := fun c => c
-    denote (ρ := ρ₁) client () getCents₁ (12, 34) =
-    denote (ρ := ρ₂) client () getCents₂ 1234 := by
-  intro ρ₁ ρ₂ getCents₁ getCents₂
-  let Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop := fun x =>
-    if hx : x = "Rep" then hx ▸ (fun (p : Int × Int) (c : Int) => p.1 * 100 + p.2 = c)
-    else fun _ _ => True
-  let Rbox : BoxRel ρ₁ ρ₂ := fun _ _ inner => inner
-  have hResp : RespectsRel Rvar Rbox client :=
-    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
-      client (AllGates.trivial client)
-  have hC := fundamental_theorem Rvar Rbox client hResp () () trivial
-  exact hC getCents₁ getCents₂ (fun _ _ ha => ha) (12, 34) 1234 (by show (12 : Int) * 100 + 34 = 1234; omega)
 
 end Residual

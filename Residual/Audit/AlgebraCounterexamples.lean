@@ -4,13 +4,17 @@ import Residual.Algebra.SpecGraph
 /-!
   Residual/Audit/AlgebraCounterexamples.lean
   =============================================
-  Machine-checked counterexamples and structural witnesses for `Residual/Algebra/*`:
-    1. `naive_decidable_drop_unsound` (why finite obligations must be executed, not dropped)
-    2. `naive_overapprox_refutation_is_false_alarm` (why `.approx` needs CEGAR rollback)
-    3. `untruthful_extractor_breaks_goal` (why `SoundExtractor.sound` is required)
-    4. `nested_approx_savepoint_split` (why nested `.approx` behaves as SQL `SAVEPOINT`s)
-    5. `diamond_dag_dedup_eliminates_double_counting` (why `dedup` shrinks diamond DAG cost)
-    6. `local_only_axioms_miss_downstream_break` (why `transitiveObls` is required over `localObls`)
+  Machine-checked counterexamples and structural witnesses for `Residual/Algebra/*`.
+
+  Audited hypothesis / property mapping (only the rows listed here are claimed):
+  | Algebra Target | Violated / Tested Condition | Witness Theorem |
+  |---|---|---|
+  | `DecisiveTool.ofCheckAll` | Dropping finite obligation without execution | `naive_decidable_drop_unsound` |
+  | `Tool.comp` (`.approx` rollback) | Propagating `.refuted` across `.approx` without rollback | `naive_overapprox_refutation_is_false_alarm` |
+  | `Tool.comp` associativity | Nesting `.approx` tools (`exact_comp_assoc` drops exactness) | `nested_approx_savepoint_split` |
+  | `fiber_refactor_no_rereview` | Dropping `SoundExtractor.sound` | `untruthful_extractor_breaks_goal` |
+  | `Cert.dedup` | Diamond module graph obligation duplication | `diamond_dag_dedup_eliminates_double_counting` |
+  | `graph_cert` | Checking `localOblsOf` instead of `transitiveObls` | `local_only_axioms_miss_downstream_break` |
 
   Layer: `Audit` (isolates toy witness types from `Algebra/`).
 -/
