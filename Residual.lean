@@ -17,4 +17,5 @@ import Residual.Bridge.EffectBridge
 -- 4. Audit: anti-rot counterexamples & concrete regression scenarios
 import Residual.Audit.AlgebraCounterexamples
 import Residual.Audit.KernelCounterexamples
+import Residual.Audit.BridgeCounterexamples
 import Residual.Audit.Scenarios

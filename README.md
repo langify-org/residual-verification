@@ -51,23 +51,24 @@ Residual/
 │   ├── Affine.lean               -- Copy (mass 0) vs. Once (mass 1) token-mass conservation
 │   └── Effect.lean               -- 5-primitive structured concurrency & shuffle-monoid conservation
 │
-├── Bridge/                       -- [3. Cross-Layer Bridges] (connects Boundary/Effect/RefTy to Algebra)
+├── Bridge/                       -- [3. Cross-Layer Bridges] (connects Boundary and Effect to Algebra)
 │   ├── SealLocalizer.lean        -- Boundary → Algebra.Tool (astSize_partition + .approx sealLocalizer)
 │   ├── ModularBoundary.lean      -- Relational DAG linking (evalDAG_rel: Positive, Negative, Bi-Sealed swap)
-│   └── EffectBridge.lean         -- RefTy/Effect → Cert + parametric capability-bounded Effect staging
+│   └── EffectBridge.lean         -- Effect → Cert + parametric capability-bounded Effect staging
 │
 └── Audit/                        -- [4. Anti-Rot Counterexamples & Concrete Scenarios]
     ├── AlgebraCounterexamples.lean -- Hypothesis-to-counterexample witnesses for Algebra
     ├── KernelCounterexamples.lean  -- Single-hypothesis-drop counterexamples for Kernel
+    ├── BridgeCounterexamples.lean  -- Single-hypothesis-drop counterexamples for Bridge
     └── Scenarios.lean              -- End-to-end scenarios (trySeal, addPos, Pos/Neg/ADT ModuleDAGs, FSM)
 ```
 
 ### Layer Conventions
 
-1. **`Kernel/*` has zero internal imports.** Each semantic model is self-contained and readable from line 1 without cross-pillar coupling (`Affine` is kept standalone in `Kernel/` without an artificial `Bridge` wrapper).
+1. **`Kernel/*` has zero internal imports.** Each semantic model is self-contained and readable from line 1 without cross-pillar coupling (`RefTy` and `Affine` are kept standalone in `Kernel/` without artificial `Bridge` wrappers).
 2. **`Algebra/*` imports only `Algebra/*`.** Defines abstract verification contracts without coupling to any object language.
-3. **`Bridge/*` imports `Algebra/*` and `Kernel/*`.** Instantiates `Localizer`, `ModularExtractor`, and `Cert` bridges for `Boundary`, `Effect`, and `RefTy`.
-4. **`Audit/*` maps hypotheses to machine-checked counterexamples.** The header tables in `AlgebraCounterexamples.lean` and `KernelCounterexamples.lean` record the exact hypotheses audited via single-hypothesis-drop witnesses.
+3. **`Bridge/*` imports `Algebra/*` and `Kernel/*`.** Instantiates `Localizer`, `ModularExtractor`, and `Cert` bridges for `Boundary` and `Effect`.
+4. **`Audit/*` maps hypotheses to machine-checked counterexamples.** The header tables in `AlgebraCounterexamples.lean`, `KernelCounterexamples.lean`, and `BridgeCounterexamples.lean` record the exact hypotheses audited via single-hypothesis-drop witnesses.
 
 ---
 

@@ -1,38 +1,29 @@
 import Residual.Algebra.Cert
-import Residual.Kernel.RefTy
 import Residual.Kernel.Boundary
 import Residual.Kernel.Effect
 
 /-!
   Residual/Bridge/EffectBridge.lean
   ===================================
-  Cross-layer bridges connecting `Kernel.RefTy`, `Kernel.Boundary`, and `Kernel.Effect`
-  to `Algebra.Cert`:
-    1. `sealCert`: `RefTy.refs` forms a `Cert` checklist once `shape` is established.
-    2. `Effect.effectExternalCert` / `effectExternalCert_dedup`: `declaredExts prog` forms
+  Cross-layer bridges connecting `Kernel.Boundary` and `Kernel.Effect` to `Algebra.Cert`:
+    1. `Effect.effectExternalCert` / `effectExternalCert_dedup`: `declaredExts prog` forms
        a `Cert` checklist for runtime external calls, contracted via `dedup`.
-    3. `parametric_capability_preservation` & `parametric_capability_external_cert`:
+    2. `parametric_capability_preservation` & `parametric_capability_external_cert`:
        when `"Eff"` is held abstract as `.tvar "Eff"` and `"Eff"` capabilities/combinators in
        `γ : SemEnv ρ Γ` satisfy the diagonal invariant `CapEnvPreserves` (`a = b ∧ P a`,
        allowing arbitrary `"Eff"` observers alongside capabilities), any pure `Boundary.Term`
        dynamically assembling an `"Eff"` workflow preserves `P`—yielding a `Cert` over
        `allowedPool` for every runtime `Effect.Exec` trace without policy assumptions or AST
        scans of `build`.
-    4. `parametric_capability_noninterference`: explicitly characterizes when varying `"Eff"`
+    3. `parametric_capability_noninterference`: explicitly characterizes when varying `"Eff"`
        capabilities in `γ₁` vs. `γ₂` leaves concrete pure outputs unchanged.
 
-  Layer: `Bridge` (connects `Kernel.{RefTy, Boundary, Effect}` to `Algebra.Cert`).
+  Layer: `Bridge` (connects `Kernel.{Boundary, Effect}` to `Algebra.Cert`).
 -/
 
 namespace Residual
 
-/-! ## 1. `RefTy` & `Effect` Certificate Bridges -/
-
-/-- Once `SS.hasShape v τ.shape` holds, `τ.refs` is a sufficient checklist for `HasRefTy`. -/
-theorem sealCert {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
-    (v : V) (τ : RefTy S R) (hShape : SS.hasShape v τ.shape) :
-    Cert (RS.satisfies v) τ.refs (HasRefTy SS RS v τ) :=
-  ⟨fun hRefs => ⟨hShape, hRefs⟩⟩
+/-! ## 1. `Effect` External Call Certificates -/
 
 namespace Effect
 

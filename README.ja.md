@@ -36,7 +36,7 @@
 
 ## ディレクトリ構造とレイヤ規約
 
-本ライブラリは `import` 規約に従う4層で構成されています（`Kernel/*` は内部 `import` ゼロ、`Affine` は人工的なラッパーを置かず `Kernel/` 内で完結しています）：
+本ライブラリは `import` 規約に従う4層で構成されています（`Kernel/*` は内部 `import` ゼロ、`RefTy` と `Affine` は人工的なラッパーを置かず `Kernel/` 内で完結しています）：
 
 ```text
 Residual.lean                     -- ルート集約 import
@@ -52,14 +52,15 @@ Residual/
 │   ├── Affine.lean               -- Copy (質量0) vs. Once (質量1) トークン質量保存則
 │   └── Effect.lean               -- 5プリミティブ構造化並行性・シャッフルモノイド保存則
 │
-├── Bridge/                       -- [3. 接続層] Boundary / Effect / RefTy と Algebra の接続
+├── Bridge/                       -- [3. 接続層] Boundary / Effect と Algebra の接続
 │   ├── SealLocalizer.lean        -- Boundary → Algebra.Tool (astSize_partition + .approx sealLocalizer)
 │   ├── ModularBoundary.lean      -- 二項関係 DAG リンク (evalDAG_rel: 正シール・負シール・ADT モジュール差替)
-│   └── EffectBridge.lean         -- RefTy/Effect → Cert + パラメトリック・ケイパビリティ Effect 構築
+│   └── EffectBridge.lean         -- Effect → Cert + パラメトリック・ケイパビリティ Effect 構築
 │
 └── Audit/                        -- [4. 反例・シナリオ層] 仮定と反例の対応表に基づく機械検証済み反例とシナリオ
     ├── AlgebraCounterexamples.lean -- Algebra 層の仮定と反例の対応検証
     ├── KernelCounterexamples.lean  -- Kernel 層の単一仮定除去（single-hypothesis-drop）反例集
+    ├── BridgeCounterexamples.lean  -- Bridge 層の単一仮定除去反例集
     └── Scenarios.lean              -- 具体シナリオ（trySeal, addPos, 正/負/ADT ModuleDAG, FSM）
 ```
 
