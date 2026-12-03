@@ -1,6 +1,6 @@
 import Residual.Bridge.SealLocalizer
 import Residual.Bridge.ModularBoundary
-import Residual.Bridge.TwoStageEffect
+import Residual.Bridge.EffectBridge
 import Residual.Kernel.Affine
 
 /-!
@@ -12,9 +12,9 @@ import Residual.Kernel.Affine
     3. `modular_dag_linking_and_zero_non_owner_obls` (Positive Seal over 3-module `ModuleDAG`)
     4. `dag_linked_noninterference_below_runner` (multi-module Negative Seal over `evalDAG`)
     5. `dag_bisealed_ledger_refactor_zero_client_obls` (Bi-Sealed ADT swap across `ModuleDAG`)
-    6. `dead_code_cegar_rollback` (`.approx` CEGAR rollback on unreachable `wrap(-1)`)
+    6. `dead_code_cegar_rollback` (`.approx` rollback on unreachable `wrap(-1)`)
     7. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
-    8. `checkout_two_stage_and_dedup` (`two_stage_effect_safety` with `m ≠ runner` alone)
+    8. `capability_staged_checkout_and_dedup` (dynamic `EffectBridge` capability assembly + `dedup`)
     9. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
 
   Layer: `Audit` (concrete regression scenarios).
@@ -30,16 +30,12 @@ def appPol : BoundaryPolicy where
     else if tag == "Balance" then m == "ledger"
     else true
   canElim tag m :=
-    if tag == "Effect" then m == "runner"
-    else if tag == "Secret" then m == "runner"
+    if tag == "Secret" then m == "runner"
     else if tag == "Balance" then m == "ledger"
     else true
 
 theorem appPol_pos_only_auth (m : Mod) (h : appPol.canIntro "Positive" m = true) :
     m = "auth" := by simpa [appPol] using h
-
-theorem appPol_eff_only_runner (m : Mod) (h : appPol.canElim "Effect" m = true) :
-    m = "runner" := by simpa [appPol] using h
 
 theorem appPol_secret_only_runner (m : Mod) (h : appPol.canElim "Secret" m = true) :
     m = "runner" := by simpa [appPol] using h
@@ -545,42 +541,103 @@ theorem real_order_fsm_proved_and_buggy_refuted :
   exact ⟨hCert.sound (fun _ h => by cases h), rfl,
          T.refuteExactCert (Cert.assumeExact (archivedNeverReopensCheck buggyStepOrder)) hRef⟩
 
-/-! ## 5. Two-Stage `Boundary × Effect` Checkout Scenario (`"app" ≠ "runner"` Alone) -/
+/-! ## 5. Dynamic Capability-Bounded Effect Construction (`EffectBridge` + `dedup`) -/
 
-def checkoutEffect : Effect.Eff String String :=
-  .bracket "dbConn" (.par (.ext "db.save") (.par (.ext "stripe.charge") (.ext "db.save")))
+abbrev EffTy : RTy := .tvar "Eff"
+abbrev EffBinTy : RTy := .arr EffTy (.arr EffTy EffTy)
+abbrev EffUnaryTy : RTy := .arr EffTy EffTy
 
-def altEffect : Effect.Eff String String :=
-  .bracket "redis" (.par (.ext "audit.log") (.par (.ext "email.send") (.ext "audit.log")))
+/-- Capability environment `[amount, seq, par, withDb, dbSave, stripe]`. -/
+abbrev CheckoutCtx : List RTy :=
+  [.int, EffBinTy, EffBinTy, EffUnaryTy, EffTy, EffTy]
 
-def declaredExtCount (p : Effect.Eff String String) : Int :=
-  Int.ofNat (Effect.declaredExts p).length
+/-- Pure code dynamically computes `(amount + 10, workflow)` where `workflow` branches on
+    `0 < amount` to assemble `withDb (par dbSave (seq stripe dbSave))` vs. `dbSave`. -/
+def checkoutBuilder : Term appPol "app" CheckoutCtx (.pair .int EffTy) :=
+  let amount : Term appPol "app" CheckoutCtx .int := .var .here
+  let seq    : Term appPol "app" CheckoutCtx EffBinTy := .var (.there .here)
+  let par    : Term appPol "app" CheckoutCtx EffBinTy := .var (.there (.there .here))
+  let withDb : Term appPol "app" CheckoutCtx EffUnaryTy := .var (.there (.there (.there .here)))
+  let dbSave : Term appPol "app" CheckoutCtx EffTy :=
+    .var (.there (.there (.there (.there .here))))
+  let stripe : Term appPol "app" CheckoutCtx EffTy :=
+    .var (.there (.there (.there (.there (.there .here)))))
+  .pair (.addInt amount (.litInt 10))
+    (.ite (.ltInt (.litInt 0) amount)
+      (.app withDb (.app (.app par dbSave) (.app (.app seq stripe) dbSave)))
+      dbSave)
 
-theorem checkout_two_stage_and_dedup
-    (obs : Term appPol "app" [] (.arr (.box "Effect" (.tvar "Eff")) .int))
-    (client : Term appPol "app" []
-      (.arr (.arr (.box "Effect" (.tvar "Eff")) .int) (.arr (.box "Effect" (.tvar "Eff")) .int)))
+def checkoutEnv (amount : Int) : SemEnv effEnv CheckoutCtx :=
+  (amount,
+   ((Effect.Eff.seq : Effect.Eff String String → _ → _),
+    ((Effect.Eff.par : Effect.Eff String String → _ → _),
+     ((Effect.Eff.bracket "dbConn" : Effect.Eff String String → _),
+      ((Effect.Eff.ext "db.save" : Effect.Eff String String),
+       ((Effect.Eff.ext "stripe.charge" : Effect.Eff String String), ()))))))
+
+def altCheckoutEnv (amount : Int) : SemEnv effEnv CheckoutCtx :=
+  (amount,
+   ((Effect.Eff.seq : Effect.Eff String String → _ → _),
+    ((Effect.Eff.par : Effect.Eff String String → _ → _),
+     ((Effect.Eff.bracket "redis" : Effect.Eff String String → _),
+      ((Effect.Eff.ext "audit.log" : Effect.Eff String String),
+       ((Effect.Eff.ext "email.send" : Effect.Eff String String), ()))))))
+
+theorem capability_staged_checkout_and_dedup
+    (amount : Int)
     (extValid : String → Prop)
     (hDb : extValid "db.save") (hStripe : extValid "stripe.charge")
     (out : Effect.Outcome) (tr : List (Effect.Event String String))
-    (hExec : Effect.Exec checkoutEffect out tr) :
-    denote (ρ := effEnv) obs () checkoutEffect = denote (ρ := effEnv) obs () altEffect ∧
-    denote (ρ := effEnv) client () declaredExtCount checkoutEffect =
-      denote (ρ := effEnv) client () declaredExtCount altEffect ∧
-    Effect.Balanced tr ∧ Effect.PrefixSafe tr ∧
-    totalCost (fun _ : String => 10) (dedup (Effect.declaredExts checkoutEffect)) <
-      totalCost (fun _ : String => 10) (Effect.declaredExts checkoutEffect) ∧
+    (hExec : Effect.Exec (denote (ρ := effEnv) checkoutBuilder (checkoutEnv amount)).2 out tr) :
+    let pool : List String := ["db.save", "stripe.charge", "db.save"]
+    (denote (ρ := effEnv) checkoutBuilder (checkoutEnv amount)).1 =
+      (denote (ρ := effEnv) checkoutBuilder (altCheckoutEnv amount)).1 ∧
+    totalCost (fun _ : String => 10) (dedup pool) <
+      totalCost (fun _ : String => 10) pool ∧
     (∀ name, Effect.Event.ext name ∈ tr → extValid name) := by
-  have hDecl : AllHold extValid (dedup (Effect.declaredExts checkoutEffect)) := by
+  intro pool
+  -- 1. Pure fee non-interference under arbitrary capability swap `checkoutEnv ↔ altCheckoutEnv`
+  have hSwapEnv : RelEnv (effVarRel (fun _ => Int) (fun _ _ => True))
+      (fun _ _ inner => inner) (checkoutEnv amount) (altCheckoutEnv amount) := by
+    refine ⟨rfl, ?_, ?_, ?_, trivial, trivial, trivial⟩
+    · intro _ _ _ _ _ _; trivial
+    · intro _ _ _ _ _ _; trivial
+    · intro _ _ _; trivial
+  have hFeeEq :
+      denote (ρ := effEnv) (.fst checkoutBuilder) (checkoutEnv amount) =
+      denote (ρ := effEnv) (.fst checkoutBuilder) (altCheckoutEnv amount) :=
+    parametric_capability_noninterference (fun _ => Int) (fun _ _ => True) rfl
+      (.fst checkoutBuilder) (checkoutEnv amount) (altCheckoutEnv amount) hSwapEnv
+  -- 2. Parametric capability containment → deduplicated `[E]` certificate on `Effect.Exec`
+  let P : Effect.Eff String String → Prop :=
+    fun p => ∀ name ∈ Effect.declaredExts p, name ∈ pool
+  have hBin : ∀ (c : Effect.Eff String String → Effect.Eff String String → Effect.Eff String String),
+      (∀ a b, Effect.declaredExts (c a b) = Effect.declaredExts a ++ Effect.declaredExts b) →
+      Rel (effVarRel (fun _ => Int) (fun a b => P a ∧ P b)) (fun _ _ inner => inner) EffBinTy c c := by
+    intro c hc a₁ a₂ ha b₁ b₂ hb
+    have ha' : P a₁ ∧ P a₂ := (effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha
+    have hb' : P b₁ ∧ P b₂ := (effVarRel_eff (fun _ => Int) _ b₁ b₂).mp hb
+    exact (effVarRel_eff (fun _ => Int) _ (c a₁ b₁) (c a₂ b₂)).mpr
+      ⟨fun n hn => by rw [hc] at hn; exact (List.mem_append.mp hn).elim (ha'.1 n) (hb'.1 n),
+       fun n hn => by rw [hc] at hn; exact (List.mem_append.mp hn).elim (ha'.2 n) (hb'.2 n)⟩
+  have hBrk : Rel (effVarRel (fun _ => Int) (fun a b => P a ∧ P b)) (fun _ _ inner => inner)
+      EffUnaryTy (Effect.Eff.bracket "dbConn") (Effect.Eff.bracket "dbConn") := by
+    intro a₁ a₂ ha
+    exact ha
+  have hCapDb : P (.ext "db.save") := by
+    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [pool]
+  have hCapSt : P (.ext "stripe.charge") := by
+    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [pool]
+  have hCapEnv : CapEnvPreserves (fun _ => Int) P (checkoutEnv amount) :=
+    ⟨rfl, hBin Effect.Eff.seq (fun _ _ => rfl), hBin Effect.Eff.par (fun _ _ => rfl),
+     hBrk, ⟨hCapDb, hCapDb⟩, ⟨hCapSt, hCapSt⟩, trivial⟩
+  have hCert := parametric_capability_external_cert (fun _ => Int) pool extValid
+    (.snd checkoutBuilder) (checkoutEnv amount) hCapEnv
+  have hPoolOk : AllHold extValid (dedup pool) := by
     intro a ha
-    have hdedup : dedup (Effect.declaredExts checkoutEffect) = ["stripe.charge", "db.save"] := rfl
-    rw [hdedup] at ha; simp at ha; rcases ha with rfl | rfl <;> assumption
-  have hTwo := two_stage_effect_safety appPol_eff_only_runner (by decide) (fun _ => Int)
-    obs client
-    (fun p₁ p₂ => (Effect.declaredExts p₁).length = (Effect.declaredExts p₂).length)
-    declaredExtCount (fun _ _ h => by simp [declaredExtCount, h])
-    checkoutEffect altEffect rfl extValid hDecl out tr hExec
-  exact ⟨hTwo.1, hTwo.2.1, hTwo.2.2.1, hTwo.2.2.2.1, by decide, hTwo.2.2.2.2⟩
+    have hd : dedup pool = ["stripe.charge", "db.save"] := rfl
+    rw [hd] at ha; simp at ha; rcases ha with rfl | rfl <;> assumption
+  exact ⟨hFeeEq, by decide, hCert.sound hPoolOk out tr hExec⟩
 
 /-! ## 6. `Affine` Positive Scenarios (`Copy` Closure Capture & Branching `Once`) -/
 

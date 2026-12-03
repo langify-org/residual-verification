@@ -1,0 +1,179 @@
+import Residual.Algebra.Cert
+import Residual.Kernel.RefTy
+import Residual.Kernel.Boundary
+import Residual.Kernel.Effect
+
+/-!
+  Residual/Bridge/EffectBridge.lean
+  ===================================
+  Cross-layer bridges connecting `Kernel.RefTy`, `Kernel.Boundary`, and `Kernel.Effect`
+  to `Algebra.Cert`:
+    1. `sealCert`: `RefTy.refs` forms a `Cert` checklist once `shape` is established.
+    2. `Effect.effectExternalCert` / `effectExternalCert_dedup`: `declaredExts prog` forms
+       a `Cert` checklist for runtime external calls, contracted via `dedup`.
+    3. `parametric_capability_preservation` & `parametric_capability_external_cert`:
+       when `"Eff"` is held abstract as `.tvar "Eff"` and every capability/combinator in
+       `γ : SemEnv ρ Γ` preserves an effect invariant `P` (`CapEnvPreserves`), any pure
+       `Boundary.Term` dynamically assembling an `"Eff"` workflow preserves `P`—yielding a
+       `Cert` over `dedup allowedPool` for every runtime `Effect.Exec` trace without policy
+       assumptions or AST scans of `build`.
+    4. `parametric_capability_noninterference`: explicitly characterizes when varying `"Eff"`
+       capabilities in `γ₁` vs. `γ₂` leaves concrete pure outputs unchanged.
+
+  Layer: `Bridge` (connects `Kernel.{RefTy, Boundary, Effect}` to `Algebra.Cert`).
+-/
+
+namespace Residual
+
+/-! ## 1. `RefTy` & `Effect` Certificate Bridges -/
+
+/-- Once `SS.hasShape v τ.shape` holds, `τ.refs` is a sufficient checklist for `HasRefTy`. -/
+theorem sealCert {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
+    (v : V) (τ : RefTy S R) (hShape : SS.hasShape v τ.shape) :
+    Cert (RS.satisfies v) τ.refs (HasRefTy SS RS v τ) :=
+  ⟨fun hRefs => ⟨hShape, hRefs⟩⟩
+
+namespace Effect
+
+theorem effectExternalCert {Ext Res : Type} (extValid : Ext → Prop)
+    (prog : Eff Ext Res) :
+    Cert extValid (declaredExts prog)
+      (∀ out tr, Exec prog out tr → ∀ name, Event.ext name ∈ tr → extValid name) :=
+  ⟨fun hDecl _ _ hexec name hmem => hDecl name (effect_external_containment hexec name hmem)⟩
+
+theorem effectExternalCert_dedup {Ext Res : Type} [DecidableEq Ext] (extValid : Ext → Prop)
+    (prog : Eff Ext Res) :
+    Cert extValid (dedup (declaredExts prog))
+      (∀ out tr, Exec prog out tr → ∀ name, Event.ext name ∈ tr → extValid name) :=
+  (effectExternalCert extValid prog).dedup
+
+end Effect
+
+/-! ## 2. Parametric Capability-Bounded Effect Construction -/
+
+@[reducible] def effTypeEnv (Ext Res : Type) (fallback : String → Type) : String → Type
+  | "Eff" => Effect.Eff Ext Res
+  | x     => fallback x
+
+/-- Type-variable relation interpreting `"Eff"` by `R` and all other type variables by equality. -/
+def effVarRel {Ext Res : Type} (fallback : String → Type)
+    (R : Effect.Eff Ext Res → Effect.Eff Ext Res → Prop) :
+    ∀ x, effTypeEnv Ext Res fallback x → effTypeEnv Ext Res fallback x → Prop :=
+  fun x => if hx : x = "Eff" then hx ▸ R else fun a b => a = b
+
+theorem effVarRel_eff {Ext Res : Type} (fallback : String → Type)
+    (R : Effect.Eff Ext Res → Effect.Eff Ext Res → Prop)
+    (a b : Effect.Eff Ext Res) :
+    effVarRel fallback R "Eff" a b ↔ R a b := by
+  simp [effVarRel]
+
+/-- Capability-environment invariant: every `"Eff"` value and combinator in `γ` preserves `P`. -/
+abbrev CapEnvPreserves {Ext Res : Type} (fallback : String → Type)
+    (P : Effect.Eff Ext Res → Prop) {Γ : List RTy}
+    (γ : SemEnv (effTypeEnv Ext Res fallback) Γ) : Prop :=
+  RelEnv (effVarRel fallback (fun a b => P a ∧ P b)) (fun _ _ inner => inner) γ γ
+
+/-- Parametric capability preservation: for any `pol`, `m`, and environment `γ` whose `"Eff"`
+    capabilities preserve `P`, any workflow assembled by `build` satisfies `P`. -/
+theorem parametric_capability_preservation
+    {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    (fallback : String → Type)
+    (P : Effect.Eff Ext Res → Prop)
+    (build : Term pol m Γ (.tvar "Eff"))
+    (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
+    (hCap : CapEnvPreserves fallback P γ) :
+    P (denote (ρ := effTypeEnv Ext Res fallback) build γ) := by
+  let Rbox : BoxRel (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
+    fun _ _ inner => inner
+  have hResp : RespectsRel (effVarRel fallback (fun a b => P a ∧ P b)) Rbox build :=
+    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
+      build (AllGates.trivial build)
+  have hOut := fundamental_theorem (effVarRel fallback (fun a b => P a ∧ P b)) Rbox
+    build hResp γ γ hCap
+  exact ((effVarRel_eff fallback (fun a b => P a ∧ P b) _ _).mp hOut).1
+
+/-- Certificate bridge from pure capability-bounded construction to `Effect.Exec`:
+    if every `"Eff"` capability in `γ` declares externals only within `allowedPool`, then
+    verifying `extValid` on `dedup allowedPool` guarantees that every runtime `.ext` event
+    emitted when executing `denote build γ` satisfies `extValid`. -/
+theorem parametric_capability_external_cert
+    {Ext Res : Type} [DecidableEq Ext]
+    {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    (fallback : String → Type)
+    (allowedPool : List Ext)
+    (extValid : Ext → Prop)
+    (build : Term pol m Γ (.tvar "Eff"))
+    (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
+    (hCap : CapEnvPreserves fallback
+      (fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowedPool) γ) :
+    Cert extValid (dedup allowedPool)
+      (∀ out tr,
+        Effect.Exec (denote (ρ := effTypeEnv Ext Res fallback) build γ) out tr →
+        ∀ name, Effect.Event.ext name ∈ tr → extValid name) := by
+  refine ⟨fun hPool out tr hExec name hMem => ?_⟩
+  have hSub : ∀ e ∈ Effect.declaredExts (denote (ρ := effTypeEnv Ext Res fallback) build γ),
+      e ∈ allowedPool :=
+    parametric_capability_preservation fallback _ build γ hCap
+  have hInDecl : name ∈ Effect.declaredExts (denote (ρ := effTypeEnv Ext Res fallback) build γ) :=
+    Effect.effect_external_containment hExec name hMem
+  exact hPool name ((mem_dedup allowedPool name).mpr (hSub name hInDecl))
+
+/-! ## 3. Explicit Capability-Swap Non-Interference on Concrete Outputs -/
+
+/-- Concrete first-order types containing no `.tvar`, `.arr`, or `.box`. -/
+def RTy.concreteObservable : RTy → Bool
+  | .int | .bool => true
+  | .pair a b | .sum a b => a.concreteObservable && b.concreteObservable
+  | .list a => a.concreteObservable
+  | .tvar _ | .arr _ _ | .box _ _ => false
+
+private theorem rel_eq_of_concreteObservable {ρ : String → Type}
+    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel ρ ρ} :
+    ∀ {τ : RTy}, τ.concreteObservable = true →
+      ∀ {v₁ v₂ : SemTy ρ τ}, Rel Rvar Rbox τ v₁ v₂ → v₁ = v₂
+  | .int,      _,   _,  _,  h => h
+  | .bool,     _,   _,  _,  h => h
+  | .pair _ _, hco, _,  _,  h => by
+      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      exact Prod.ext (rel_eq_of_concreteObservable hco.1 h.1)
+                     (rel_eq_of_concreteObservable hco.2 h.2)
+  | .sum _ _,  hco, s₁, s₂, h => by
+      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      cases s₁ <;> cases s₂ <;> simp [Rel] at h
+      · exact congrArg Sum.inl (rel_eq_of_concreteObservable hco.1 h)
+      · exact congrArg Sum.inr (rel_eq_of_concreteObservable hco.2 h)
+  | .list a,   hco, xs, ys, h => by
+      have hsub : ∀ {l₁ l₂}, ListRel (Rel Rvar Rbox a) l₁ l₂ → l₁ = l₂ := by
+        intro l₁ l₂ hl
+        induction hl with
+        | nil => rfl
+        | cons ha _ ih => rw [rel_eq_of_concreteObservable (τ := a) hco ha, ih]
+      exact hsub h
+  | .tvar _,   hco, _,  _,  _ => by cases hco
+  | .arr _ _,  hco, _,  _,  _ => by cases hco
+  | .box _ _,  hco, _,  _,  _ => by cases hco
+
+/-- Explicit capability-swap non-interference: if environments `γ₁` and `γ₂` are related by
+    `RelEnv (effVarRel fallback R) (fun _ _ inner => inner) γ₁ γ₂`—meaning pure inputs are equal,
+    `"Eff"` capabilities/combinators vary within `R` (arbitrarily when `R := fun _ _ => True` and
+    no `"Eff"` observer is in `Γ`, or preserving any observer `d : Eff → Int` via
+    `R p₁ p₂ → d p₁ = d p₂`)—then any concrete observable output `σ` of `build` is unchanged. -/
+theorem parametric_capability_noninterference
+    {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    (fallback : String → Type)
+    (R : Effect.Eff Ext Res → Effect.Eff Ext Res → Prop)
+    {σ : RTy} (hObs : σ.concreteObservable = true)
+    (build : Term pol m Γ σ)
+    (γ₁ γ₂ : SemEnv (effTypeEnv Ext Res fallback) Γ)
+    (hEnv : RelEnv (effVarRel fallback R) (fun _ _ inner => inner) γ₁ γ₂) :
+    denote (ρ := effTypeEnv Ext Res fallback) build γ₁ =
+    denote (ρ := effTypeEnv Ext Res fallback) build γ₂ := by
+  let Rbox : BoxRel (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
+    fun _ _ inner => inner
+  have hResp : RespectsRel (effVarRel fallback R) Rbox build :=
+    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
+      build (AllGates.trivial build)
+  exact rel_eq_of_concreteObservable hObs
+    (fundamental_theorem (effVarRel fallback R) Rbox build hResp γ₁ γ₂ hEnv)
+
+end Residual

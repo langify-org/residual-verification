@@ -12,7 +12,7 @@ import Residual.Kernel.Effect
 -- 3. Bridge: cross-layer instantiations connecting Kernel models to Algebra contracts
 import Residual.Bridge.SealLocalizer
 import Residual.Bridge.ModularBoundary
-import Residual.Bridge.TwoStageEffect
+import Residual.Bridge.EffectBridge
 
 -- 4. Audit: anti-rot counterexamples & concrete regression scenarios
 import Residual.Audit.AlgebraCounterexamples

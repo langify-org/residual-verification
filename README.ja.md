@@ -55,7 +55,7 @@ Residual/
 ├── Bridge/                       -- [3. 接続層] Boundary / Effect / RefTy と Algebra の接続
 │   ├── SealLocalizer.lean        -- Boundary → Algebra.Tool (astSize_partition + .approx sealLocalizer)
 │   ├── ModularBoundary.lean      -- 二項関係 DAG リンク (evalDAG_rel: 正シール・負シール・ADT モジュール差替)
-│   └── TwoStageEffect.lean       -- RefTy/Effect → Cert + Boundary × Effect 接続
+│   └── EffectBridge.lean         -- RefTy/Effect → Cert + パラメトリック・ケイパビリティ Effect 構築
 │
 └── Audit/                        -- [4. 反例・シナリオ層] 仮定と反例の対応表に基づく機械検証済み反例とシナリオ
     ├── AlgebraCounterexamples.lean -- Algebra 層の仮定と反例の対応検証

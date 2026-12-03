@@ -54,7 +54,7 @@ Residual/
 ├── Bridge/                       -- [3. Cross-Layer Bridges] (connects Boundary/Effect/RefTy to Algebra)
 │   ├── SealLocalizer.lean        -- Boundary → Algebra.Tool (astSize_partition + .approx sealLocalizer)
 │   ├── ModularBoundary.lean      -- Relational DAG linking (evalDAG_rel: Positive, Negative, Bi-Sealed swap)
-│   └── TwoStageEffect.lean       -- RefTy/Effect → Cert + Boundary × Effect bridge
+│   └── EffectBridge.lean         -- RefTy/Effect → Cert + parametric capability-bounded Effect staging
 │
 └── Audit/                        -- [4. Anti-Rot Counterexamples & Concrete Scenarios]
     ├── AlgebraCounterexamples.lean -- Hypothesis-to-counterexample witnesses for Algebra
