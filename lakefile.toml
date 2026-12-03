@@ -1,0 +1,5 @@
+name = "residual"
+defaultTargets = ["Residual"]
+
+[[lean_lib]]
+name = "Residual"

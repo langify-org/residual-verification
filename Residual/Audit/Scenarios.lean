@@ -1,0 +1,415 @@
+import Residual.Bridge.SealLocalizer
+import Residual.Bridge.ModularBoundary
+import Residual.Bridge.TwoStageEffect
+import Residual.Kernel.Affine
+
+/-!
+  Residual/Audit/Scenarios.lean
+  ================================
+  Concrete end-to-end verification scenarios exercising `Algebra`, `Kernel`, and `Bridge`:
+    1. `trySeal_smart_constructor_discharged` (guarded smart constructor via `trySeal`)
+    2. `envBoxValid_addPos_preserves_seal` (`Pos + Pos → Pos` inside `owner` via `EnvBoxValid`)
+    3. `modular_dag_linking_and_zero_non_owner_obls` (3-module `ModuleDAG` via `ModularBoundary`)
+    4. `dead_code_cegar_rollback` (`.approx` CEGAR rollback on unreachable `wrap(-1)`)
+    5. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
+    6. `checkout_two_stage_and_dedup` (`two_stage_effect_safety` with `m ≠ runner` alone)
+    7. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
+
+  Layer: `Audit` (concrete regression scenarios).
+-/
+
+namespace Residual.Audit
+
+/-! ## 1. Policy, Environment & Gate Classifier (`gatePosChecker`) -/
+
+def appPol : BoundaryPolicy where
+  canIntro tag m := if tag == "Positive" then m == "auth" else true
+  canElim  tag m := if tag == "Effect"   then m == "runner" else true
+
+theorem appPol_pos_only_auth (m : Mod) (h : appPol.canIntro "Positive" m = true) :
+    m = "auth" := by simpa [appPol] using h
+
+theorem appPol_eff_only_runner (m : Mod) (h : appPol.canElim "Effect" m = true) :
+    m = "runner" := by simpa [appPol] using h
+
+abbrev effEnv : String → Type := effTypeEnv String String (fun _ => Int)
+
+@[reducible] def posPred : ∀ τ, SemTy effEnv τ → Prop
+  | .int, n => n > 0
+  | _,    _ => True
+
+/-- Decidable classifier for common `"Positive"` gates:
+    - `wrapSite (.litInt n)` with `n > 0` (any context `Γ`) → `some true`
+    - `wrapSite (.litInt n)` in closed `Γ = []` with `n ≤ 0` → `some false`
+    - `trySealPred (0 < x)` → `some true` -/
+def classifyPosGate : OwnerGate appPol "auth" → Option Bool
+  | @OwnerGate.wrapSite _ _ Γ .int (.litInt n) =>
+      if decide (n > 0) then some true
+      else match Γ with | [] => some false | _ => none
+  | @OwnerGate.trySealPred _ _ .int (.ltInt (.litInt z) (.var .here)) =>
+      if decide (z = 0) then some true else none
+  | _ => none
+
+private theorem classifyPosGate_true {g : OwnerGate appPol "auth"}
+    (h : classifyPosGate g = some true) :
+    g.holds (ρ := effEnv) "Positive" posPred := by
+  dsimp [classifyPosGate] at h
+  cases g with
+  | @wrapSite Γ τ inner =>
+    cases τ <;> try simp at h
+    cases inner <;> try simp at h
+    rename_i n
+    by_cases hpos : n > 0
+    · intro _ _; exact hpos
+    · cases Γ <;> simp [hpos] at h
+  | @trySealPred τ p =>
+    cases τ <;> try simp at h
+    cases p <;> try simp at h
+    rename_i e₁ e₂
+    cases e₁ <;> try simp at h
+    rename_i z
+    cases e₂ <;> try simp at h
+    rename_i v; cases v with
+    | here =>
+      by_cases hz : z = 0
+      · subst hz; intro n hn; dsimp [denote, lookup] at hn; exact of_decide_eq_true hn
+      · simp [hz] at h
+    | there v' => cases v'
+
+private theorem classifyPosGate_false {g : OwnerGate appPol "auth"}
+    (h : classifyPosGate g = some false) :
+    ¬ g.holds (ρ := effEnv) "Positive" posPred := by
+  dsimp [classifyPosGate] at h
+  cases g with
+  | @wrapSite Γ τ inner =>
+    cases τ <;> try simp at h
+    cases inner <;> try simp at h
+    rename_i n
+    by_cases hpos : n > 0
+    · simp [hpos] at h
+    · cases Γ with
+      | nil => intro hall; exact hpos (hall () trivial)
+      | cons _ _ => simp [hpos] at h
+  | @trySealPred τ p =>
+    cases τ <;> try simp at h
+    cases p <;> try simp at h
+    rename_i e₁ e₂
+    cases e₁ <;> try simp at h
+    rename_i z
+    cases e₂ <;> try simp at h
+    rename_i v; cases v with
+    | here => by_cases hz : z = 0 <;> simp [hz] at h
+    | there v' => cases v'
+
+def gatePosChecker :
+    Localizer (SealObl.holds (pol := appPol) (ρ := effEnv) (B := "Positive") (owner := "auth") posPred)
+              (SealObl.astCost (pol := appPol) (B := "Positive") (owner := "auth")) where
+  run
+    | .wholeTerm e => .exact [.wholeTerm e]
+    | .ownerGate g =>
+      match classifyPosGate g with
+      | some true  => .exact []
+      | some false => .refuted
+      | none       => .exact [.ownerGate g]
+  sound_exact a Δ hrun := by
+    cases a with
+    | wholeTerm e =>
+      cases hrun
+      exact ⟨fun h => h _ (List.mem_cons_self ..),
+             fun he x hx => by have : x = .wholeTerm e := List.mem_singleton.mp hx; simpa [this] using he⟩
+    | ownerGate g =>
+      dsimp at hrun
+      cases hc : classifyPosGate g with
+      | none =>
+        rw [hc] at hrun; cases hrun
+        exact ⟨fun h => h _ (List.mem_cons_self ..),
+               fun hg x hx => by have : x = .ownerGate g := List.mem_singleton.mp hx; simpa [this] using hg⟩
+      | some b =>
+        cases b with
+        | true =>
+          rw [hc] at hrun; cases hrun
+          exact ⟨fun _ => classifyPosGate_true hc, fun _ _ hx => by cases hx⟩
+        | false => rw [hc] at hrun; cases hrun
+  sound_approx a _ hrun := by
+    cases a with
+    | wholeTerm _ => cases hrun
+    | ownerGate g =>
+      dsimp at hrun
+      cases hc : classifyPosGate g <;> simp [hc] at hrun
+      rename_i b; cases b <;> simp at hrun
+  sound_refute a hrun := by
+    cases a with
+    | wholeTerm _ => cases hrun
+    | ownerGate g =>
+      dsimp at hrun
+      cases hc : classifyPosGate g with
+      | none => rw [hc] at hrun; cases hrun
+      | some b =>
+        cases b with
+        | true => rw [hc] at hrun; cases hrun
+        | false => exact classifyPosGate_false hc
+  cost_le a Δ hrun := by
+    cases a with
+    | wholeTerm _ => simp only [Verdict.residual?, Option.some.injEq] at hrun; subst hrun; simp [totalCost]
+    | ownerGate g =>
+      dsimp at hrun
+      cases hc : classifyPosGate g with
+      | none => simp [hc, Verdict.residual?] at hrun; subst hrun; simp [totalCost]
+      | some b =>
+        cases b with
+        | true => simp [hc, Verdict.residual?] at hrun; subst hrun; simp [totalCost]
+        | false => simp [hc, Verdict.residual?] at hrun
+
+def realSealPipeline :
+    Localizer (SealObl.holds (pol := appPol) (ρ := effEnv) (B := "Positive") (owner := "auth") posPred)
+              (SealObl.astCost (pol := appPol) (B := "Positive") (owner := "auth")) :=
+  (sealLocalizer (pol := appPol) (ρ := effEnv) (B := "Positive") (owner := "auth") (P := posPred)
+    appPol_pos_only_auth).comp gatePosChecker
+
+/-! ## 2. Guarded Smart Constructor (`trySeal`), `EnvBoxValid` `addPos`, & Dead-Code CEGAR -/
+
+/-- Guarded smart constructor in `"auth"` applying `trySeal "Positive" (0 < x)` to ANY input `n`,
+    falling back to `wrap 1` when `n ≤ 0`. -/
+def guardedSmartMint (n : Int) : Term appPol "auth" [] (.box "Positive" .int) :=
+  .app (.lam
+    (.caseSum (.trySeal "Positive" rfl (.ltInt (.litInt 0) (.var .here)) (.var .here))
+      (.var .here)
+      (.wrap "Positive" rfl (.litInt 1))))
+    (.litInt n)
+
+/-- `realSealPipeline` discharges `guardedSmartMint n` to `.approx []` for EVERY integer `n`! -/
+theorem trySeal_smart_constructor_discharged (n : Int) :
+    realSealPipeline.run (.wholeTerm (guardedSmartMint n)) = .approx [] ∧
+    denote (ρ := effEnv) (τ := .box "Positive" .int) (guardedSmartMint (-99)) () = 1 ∧
+    denote (ρ := effEnv) (τ := .box "Positive" .int) (guardedSmartMint 42) () = 42 ∧
+    denote (ρ := effEnv) (τ := .box "Positive" .int) (guardedSmartMint n) () > 0 := by
+  have hrun : (runAll realSealPipeline.run [SealObl.wholeTerm (guardedSmartMint n)]).residual? = some [] := rfl
+  have hcert := realSealPipeline.toTool.applyCert (Cert.assume (SealObl.wholeTerm (guardedSmartMint n))) hrun
+  exact ⟨rfl, rfl, rfl, hcert.sound (fun _ h => by cases h)⟩
+
+/-- Zero-overhead invariant-preserving addition `Pos + Pos → Pos` inside `"auth"` using `wrap`:
+    its extracted `OwnerGate` obligation holds via `EnvBoxValid` (`a > 0 → b > 0 → a + b > 0`)! -/
+def authAddPos : Term appPol "auth" []
+    (.arr (.box "Positive" .int) (.arr (.box "Positive" .int) (.box "Positive" .int))) :=
+  .lam (.lam
+    (.wrap "Positive" rfl
+      (.addInt (.unwrap "Positive" rfl (.var .here))
+               (.unwrap "Positive" rfl (.var (.there .here))))))
+
+theorem envBoxValid_addPos_preserves_seal :
+    AllHold (OwnerGate.holds (pol := appPol) (owner := "auth") (ρ := effEnv) "Positive" posPred)
+      (collectOwnerGates "Positive" "auth" authAddPos) := by
+  intro g hg
+  simp [authAddPos, collectOwnerGates] at hg
+  subst hg
+  intro γ hγ
+  rcases γ with ⟨(b : Int), (a : Int), ⟨⟩⟩
+  have hb : b > 0 := by simpa [posPred] using (hγ.1.2 rfl).1
+  have ha : a > 0 := by simpa [posPred] using (hγ.2.1.2 rfl).1
+  change b + a > 0
+  omega
+
+/-- Dead-code `wrap(-1)` inside `"auth"` triggers automatic CEGAR rollback through `.approx`. -/
+def deadCodeWrapAuth : Term appPol "auth" [] (.box "Positive" .int) :=
+  .ite (.eqInt (.litInt 1) (.litInt 2))
+    (.wrap "Positive" rfl (.litInt (-1)))
+    (.wrap "Positive" rfl (.litInt 42))
+
+theorem dead_code_cegar_rollback :
+    realSealPipeline.run (.wholeTerm deadCodeWrapAuth) = .exact [.wholeTerm deadCodeWrapAuth] ∧
+    denote (ρ := effEnv) (τ := .box "Positive" .int) deadCodeWrapAuth () = 42 :=
+  ⟨rfl, rfl⟩
+
+/-! ## 3. Multi-Module `ModuleDAG` Linking via `ModularBoundary` (`auth ← billing ← app`) -/
+
+def modAuth : BoundaryMod appPol where
+  modName := "auth"
+  impTys  := []
+  expTy   := .pair (.box "Positive" .int)
+                   (.arr (.box "Positive" .int) (.arr (.box "Positive" .int) (.box "Positive" .int)))
+  body    := .pair (guardedSmartMint 21) authAddPos
+
+def modBilling : BoundaryMod appPol where
+  modName := "billing"
+  impTys  := [modAuth.expTy]
+  expTy   := .box "Positive" .int
+  body    := .app (.app (.snd (.var .here)) (.fst (.var .here))) (.fst (.var .here))
+
+def modApp : BoundaryMod appPol where
+  modName := "app"
+  impTys  := [modBilling.expTy]
+  expTy   := .box "Positive" .int
+  body    := .fst (.pair (.var .here) (.litInt 999))
+
+def appDAG : ModuleDAG 3 (BoundaryMod appPol) where
+  impl
+    | ⟨0, _⟩ => modAuth
+    | ⟨1, _⟩ => modBilling
+    | ⟨2, _⟩ => modApp
+  deps
+    | ⟨0, _⟩ => []
+    | ⟨1, _⟩ => [⟨0, by decide⟩]
+    | ⟨2, _⟩ => [⟨1, by decide⟩]
+  acyclic i j hj := by
+    match i with
+    | ⟨0, _⟩ => cases hj
+    | ⟨1, _⟩ => simp at hj; subst hj; exact Nat.zero_lt_one
+    | ⟨2, _⟩ => simp at hj; subst hj; exact Nat.lt_succ_self 1
+
+theorem modular_dag_linking_and_zero_non_owner_obls :
+    let E := boundaryExtractor (pol := appPol) (ρ := effEnv) "Positive" "auth" posPred appPol_pos_only_auth
+    let billingIdx : Fin 3 := ⟨1, by decide⟩
+    let appIdx     : Fin 3 := ⟨2, by decide⟩
+    localOblsOf E appDAG billingIdx = [] ∧
+    localOblsOf E appDAG appIdx = [] ∧
+    specOf E appDAG appIdx = some (.box "Positive" .int) ∧
+    (∃ v, evalDAG (ρ := effEnv) appDAG appIdx = some ⟨.box "Positive" .int, v⟩ ∧ v > 0) := by
+  intro E billingIdx appIdx
+  have hBilNil : localOblsOf E appDAG billingIdx = [] :=
+    boundaryExtractor_non_owner_localObls_nil "Positive" "auth" posPred appPol_pos_only_auth
+      appDAG billingIdx (by decide)
+  have hAppNil : localOblsOf E appDAG appIdx = [] :=
+    boundaryExtractor_non_owner_localObls_nil "Positive" "auth" posPred appPol_pos_only_auth
+      appDAG appIdx (by decide)
+  have hSpec0 : specOf E appDAG ⟨0, by decide⟩ = some modAuth.expTy := by rw [specOf_eq]; rfl
+  have hSpec1 : specOf E appDAG billingIdx = some modBilling.expTy := by
+    rw [specOf_eq]; change E.extractMod modBilling [specOf E appDAG ⟨0, by decide⟩] = _
+    rw [hSpec0]; rfl
+  have hSpec2 : specOf E appDAG appIdx = some (.box "Positive" .int) := by
+    rw [specOf_eq]; change E.extractMod modApp [specOf E appDAG billingIdx] = _
+    rw [hSpec1]; rfl
+  have hCert := dag_positive_seal_cert appPol_pos_only_auth appDAG appIdx hSpec2
+  refine ⟨hBilNil, hAppNil, hSpec2, hCert.sound ?_⟩
+  intro g hg
+  have hTrans0 : transitiveObls E appDAG ⟨0, by decide⟩ =
+      collectOwnerGates "Positive" "auth" modAuth.body := by
+    rw [transitiveObls_eq]; rfl
+  have hTrans1 : transitiveObls E appDAG billingIdx =
+      collectOwnerGates "Positive" "auth" modAuth.body := by
+    rw [transitiveObls_eq]
+    change localOblsOf E appDAG billingIdx ++ [transitiveObls E appDAG ⟨0, by decide⟩].flatten = _
+    rw [hBilNil, hTrans0]; simp
+  have hTrans2 : transitiveObls E appDAG appIdx =
+      collectOwnerGates "Positive" "auth" modAuth.body := by
+    rw [transitiveObls_eq]
+    change localOblsOf E appDAG appIdx ++ [transitiveObls E appDAG billingIdx].flatten = _
+    rw [hAppNil, hTrans1]; simp
+  rw [hTrans2] at hg
+  simp only [modAuth, collectOwnerGates, List.mem_append] at hg
+  rcases hg with hMint | hAdd
+  · simp [guardedSmartMint, collectOwnerGates] at hMint
+    rcases hMint with rfl | rfl
+    · intro v hv; dsimp [denote, lookup] at hv; exact of_decide_eq_true hv
+    · intro _ _; show (1 : Int) > 0; decide
+  · exact envBoxValid_addPos_preserves_seal g hAdd
+
+/-! ## 4. Executable Finite State Machine Verification (`DecisiveTool.ofCheckAll`) -/
+
+inductive OrderState where | openOrder | archived deriving DecidableEq
+inductive OrderAction where | edit | archive deriving DecidableEq
+
+def stepOrder : OrderState → OrderAction → Option OrderState
+  | .openOrder, .archive => some .archived
+  | .openOrder, .edit    => some .openOrder
+  | .archived,  _        => none
+
+def buggyStepOrder : OrderState → OrderAction → Option OrderState
+  | .openOrder, .archive => some .archived
+  | .openOrder, .edit    => some .openOrder
+  | .archived,  .archive => none
+  | .archived,  .edit    => some .openOrder
+
+def archivedNeverReopensCheck (step : OrderState → OrderAction → Option OrderState)
+    (idx : Fin 4) : Bool :=
+  let (s, a) := match idx.val / 2, idx.val % 2 with
+    | 0, 0 => (OrderState.openOrder, OrderAction.archive)
+    | 0, _ => (OrderState.openOrder, OrderAction.edit)
+    | _, 0 => (OrderState.archived,  OrderAction.archive)
+    | _, _ => (OrderState.archived,  OrderAction.edit)
+  !(s == .archived) || (step s a != some .openOrder)
+
+theorem real_order_fsm_proved_and_buggy_refuted :
+    let T := (DecisiveTool.ofCheckAll 4).toTool
+    (∀ i : Fin 4, archivedNeverReopensCheck stepOrder i = true) ∧
+    T.run (archivedNeverReopensCheck buggyStepOrder) = .refuted ∧
+    ¬ (∀ i : Fin 4, archivedNeverReopensCheck buggyStepOrder i = true) := by
+  intro T
+  have hGood : (runAll T.run [archivedNeverReopensCheck stepOrder]).residual? = some [] := rfl
+  have hCert := T.applyCert (Cert.assume (archivedNeverReopensCheck stepOrder)) hGood
+  have hRef : runAll T.run [archivedNeverReopensCheck buggyStepOrder] = .refuted := rfl
+  exact ⟨hCert.sound (fun _ h => by cases h), rfl,
+         T.refuteExactCert (Cert.assumeExact (archivedNeverReopensCheck buggyStepOrder)) hRef⟩
+
+/-! ## 5. Two-Stage `Boundary × Effect` Checkout Scenario (`"app" ≠ "runner"` Alone!) -/
+
+def checkoutEffect : Effect.Eff String String :=
+  .bracket "dbConn" (.par (.ext "db.save") (.par (.ext "stripe.charge") (.ext "db.save")))
+
+def altEffect : Effect.Eff String String :=
+  .bracket "redis" (.par (.ext "audit.log") (.par (.ext "email.send") (.ext "audit.log")))
+
+def declaredExtCount (p : Effect.Eff String String) : Int :=
+  Int.ofNat (Effect.declaredExts p).length
+
+theorem checkout_two_stage_and_dedup
+    (obs : Term appPol "app" [] (.arr (.box "Effect" (.tvar "Eff")) .int))
+    (client : Term appPol "app" []
+      (.arr (.arr (.box "Effect" (.tvar "Eff")) .int) (.arr (.box "Effect" (.tvar "Eff")) .int)))
+    (extValid : String → Prop)
+    (hDb : extValid "db.save") (hStripe : extValid "stripe.charge")
+    (out : Effect.Outcome) (tr : List (Effect.Event String String))
+    (hExec : Effect.Exec checkoutEffect out tr) :
+    denote (ρ := effEnv) obs () checkoutEffect = denote (ρ := effEnv) obs () altEffect ∧
+    denote (ρ := effEnv) client () declaredExtCount checkoutEffect =
+      denote (ρ := effEnv) client () declaredExtCount altEffect ∧
+    Effect.Balanced tr ∧ Effect.PrefixSafe tr ∧
+    totalCost (fun _ : String => 10) (dedup (Effect.declaredExts checkoutEffect)) <
+      totalCost (fun _ : String => 10) (Effect.declaredExts checkoutEffect) ∧
+    (∀ name, Effect.Event.ext name ∈ tr → extValid name) := by
+  have hDecl : AllHold extValid (dedup (Effect.declaredExts checkoutEffect)) := by
+    intro a ha
+    have hdedup : dedup (Effect.declaredExts checkoutEffect) = ["stripe.charge", "db.save"] := rfl
+    rw [hdedup] at ha; simp at ha; rcases ha with rfl | rfl <;> assumption
+  have hTwo := two_stage_effect_safety appPol_eff_only_runner (by decide) (fun _ => Int)
+    obs client
+    (fun p₁ p₂ => (Effect.declaredExts p₁).length = (Effect.declaredExts p₂).length)
+    declaredExtCount (fun _ _ h => by simp [declaredExtCount, h])
+    checkoutEffect altEffect rfl extValid hDecl out tr hExec
+  exact ⟨hTwo.1, hTwo.2.1, hTwo.2.2.1, hTwo.2.2.2.1, by decide, hTwo.2.2.2.2⟩
+
+/-! ## 6. `Affine` Positive Scenarios (`Copy` Closure Capture & Branching `Once`) -/
+
+def copyClosureDemo : Affine.AExpr :=
+  .letIn (.lit 10)
+    (.letIn (.lam (.add (.var 0) (.var 1)))
+      (.pair (.app (.var 0) (.lit 100)) (.app (.var 0) (.lit 200))))
+
+theorem copy_capture_and_reuse_ok :
+    Affine.HasAType [] copyClosureDemo (.pair .int .int) ∧
+    Affine.evalT 10 [] copyClosureDemo = some (.vPair (.vInt 110) (.vInt 210), []) := by
+  refine ⟨?_, rfl⟩
+  apply Affine.HasAType.letIn (.lit 10) _ (fun h => by cases h)
+  apply Affine.HasAType.letIn
+  · apply Affine.HasAType.lam (τ₁ := .int) (τ₂ := .int)
+    · exact .add (.var rfl) (.var rfl)
+    · intro h; cases h
+    · intro i σ hσ hnc
+      cases i with
+      | zero => simp at hσ; subst hσ; cases hnc
+      | succ _ => simp at hσ
+    · intro _; rfl
+  · exact .pair (.app (.var rfl) (.lit 100)) (.app (.var rfl) (.lit 200))
+  · intro h; cases h
+
+def safeBranchingCharge (cond : Int) : Affine.AExpr :=
+  .letIn (.tok 42) (.ite (.lit cond) (.consume (.var 0)) (.consume (.var 0)))
+
+theorem safe_branching_typed (cond : Int) :
+    Affine.HasAType [] (safeBranchingCharge cond) .int ∧
+    Affine.litToks 42 (safeBranchingCharge cond) ≤ 1 := by
+  refine ⟨?_, by simp [safeBranchingCharge, Affine.litToks]⟩
+  apply Affine.HasAType.letIn (.tok 42)
+  · exact .ite (.lit cond) (.consume (.var rfl)) (.consume (.var rfl))
+  · intro _; simp [Affine.maxUses]
+
+end Residual.Audit
