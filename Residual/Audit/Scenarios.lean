@@ -14,7 +14,7 @@ import Residual.Kernel.Affine
     5. `dag_bisealed_ledger_refactor_zero_client_obls` (Bi-Sealed ADT swap across `ModuleDAG`)
     6. `dead_code_cegar_rollback` (`.approx` rollback on unreachable `wrap(-1)`)
     7. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
-    8. `capability_staged_checkout_and_dedup` (dynamic `EffectBridge` capability assembly + `dedup`)
+    8. `capability_observer_checkout_and_dedup` (observer + dynamic `EffectBridge` + `dedup` on `declaredExts`)
     9. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
 
   Layer: `Audit` (concrete regression scenarios).
@@ -541,103 +541,143 @@ theorem real_order_fsm_proved_and_buggy_refuted :
   exact ⟨hCert.sound (fun _ h => by cases h), rfl,
          T.refuteExactCert (Cert.assumeExact (archivedNeverReopensCheck buggyStepOrder)) hRef⟩
 
-/-! ## 5. Dynamic Capability-Bounded Effect Construction (`EffectBridge` + `dedup`) -/
+/-! ## 5. Dynamic Capability + Observer Effect Construction & `declaredExts` `dedup` -/
 
 abbrev EffTy : RTy := .tvar "Eff"
 abbrev EffBinTy : RTy := .arr EffTy (.arr EffTy EffTy)
 abbrev EffUnaryTy : RTy := .arr EffTy EffTy
+abbrev EffObsTy : RTy := .arr EffTy .int
 
-/-- Capability environment `[amount, seq, par, withDb, dbSave, stripe]`. -/
+/-- Capability + observer environment `[amount, extCount, seq, par, withDb, dbSave, stripe]`. -/
 abbrev CheckoutCtx : List RTy :=
-  [.int, EffBinTy, EffBinTy, EffUnaryTy, EffTy, EffTy]
+  [.int, EffObsTy, EffBinTy, EffBinTy, EffUnaryTy, EffTy, EffTy]
 
-/-- Pure code dynamically computes `(amount + 10, workflow)` where `workflow` branches on
-    `0 < amount` to assemble `withDb (par dbSave (seq stripe dbSave))` vs. `dbSave`. -/
+def declaredExtCount (p : Effect.Eff String String) : Int :=
+  Int.ofNat (Effect.declaredExts p).length
+
+/-- Pure code dynamically assembles `wf` (branching on `0 < amount` between
+    `withDb (par dbSave (seq stripe dbSave))` and `dbSave`) AND observes `wf` via `extCount`
+    to compute `(amount + extCount wf, wf)`. -/
 def checkoutBuilder : Term appPol "app" CheckoutCtx (.pair .int EffTy) :=
-  let amount : Term appPol "app" CheckoutCtx .int := .var .here
-  let seq    : Term appPol "app" CheckoutCtx EffBinTy := .var (.there .here)
-  let par    : Term appPol "app" CheckoutCtx EffBinTy := .var (.there (.there .here))
-  let withDb : Term appPol "app" CheckoutCtx EffUnaryTy := .var (.there (.there (.there .here)))
-  let dbSave : Term appPol "app" CheckoutCtx EffTy :=
+  let amount   : Term appPol "app" CheckoutCtx .int := .var .here
+  let extCount : Term appPol "app" CheckoutCtx EffObsTy := .var (.there .here)
+  let seq      : Term appPol "app" CheckoutCtx EffBinTy := .var (.there (.there .here))
+  let par      : Term appPol "app" CheckoutCtx EffBinTy := .var (.there (.there (.there .here)))
+  let withDb   : Term appPol "app" CheckoutCtx EffUnaryTy :=
     .var (.there (.there (.there (.there .here))))
-  let stripe : Term appPol "app" CheckoutCtx EffTy :=
+  let dbSave   : Term appPol "app" CheckoutCtx EffTy :=
     .var (.there (.there (.there (.there (.there .here)))))
-  .pair (.addInt amount (.litInt 10))
-    (.ite (.ltInt (.litInt 0) amount)
+  let stripe   : Term appPol "app" CheckoutCtx EffTy :=
+    .var (.there (.there (.there (.there (.there (.there .here))))))
+  let wf : Term appPol "app" CheckoutCtx EffTy :=
+    .ite (.ltInt (.litInt 0) amount)
       (.app withDb (.app (.app par dbSave) (.app (.app seq stripe) dbSave)))
-      dbSave)
+      dbSave
+  .pair (.addInt amount (.app extCount wf)) wf
 
 def checkoutEnv (amount : Int) : SemEnv effEnv CheckoutCtx :=
   (amount,
-   ((Effect.Eff.seq : Effect.Eff String String → _ → _),
-    ((Effect.Eff.par : Effect.Eff String String → _ → _),
-     ((Effect.Eff.bracket "dbConn" : Effect.Eff String String → _),
-      ((Effect.Eff.ext "db.save" : Effect.Eff String String),
-       ((Effect.Eff.ext "stripe.charge" : Effect.Eff String String), ()))))))
+   (declaredExtCount,
+    ((Effect.Eff.seq : Effect.Eff String String → _ → _),
+     ((Effect.Eff.par : Effect.Eff String String → _ → _),
+      ((Effect.Eff.bracket "dbConn" : Effect.Eff String String → _),
+       ((Effect.Eff.ext "db.save" : Effect.Eff String String),
+        ((Effect.Eff.ext "stripe.charge" : Effect.Eff String String), ())))))))
 
 def altCheckoutEnv (amount : Int) : SemEnv effEnv CheckoutCtx :=
   (amount,
-   ((Effect.Eff.seq : Effect.Eff String String → _ → _),
-    ((Effect.Eff.par : Effect.Eff String String → _ → _),
-     ((Effect.Eff.bracket "redis" : Effect.Eff String String → _),
-      ((Effect.Eff.ext "audit.log" : Effect.Eff String String),
-       ((Effect.Eff.ext "email.send" : Effect.Eff String String), ()))))))
+   (declaredExtCount,
+    ((Effect.Eff.seq : Effect.Eff String String → _ → _),
+     ((Effect.Eff.par : Effect.Eff String String → _ → _),
+      ((Effect.Eff.bracket "redis" : Effect.Eff String String → _),
+       ((Effect.Eff.ext "audit.log" : Effect.Eff String String),
+        ((Effect.Eff.ext "email.send" : Effect.Eff String String), ())))))))
 
-theorem capability_staged_checkout_and_dedup
+/-- Applies BOTH `parametric_capability_noninterference` and `parametric_capability_external_cert`
+    to the same environment `checkoutEnv amount` (which contains the observer `declaredExtCount`),
+    and applies `Effect.effectExternalCert_dedup` to the assembled positive-amount workflow whose
+    `declaredExts` naturally repeats `"db.save"` across concurrent branches. -/
+theorem capability_observer_checkout_and_dedup
     (amount : Int)
     (extValid : String → Prop)
     (hDb : extValid "db.save") (hStripe : extValid "stripe.charge")
     (out : Effect.Outcome) (tr : List (Effect.Event String String))
     (hExec : Effect.Exec (denote (ρ := effEnv) checkoutBuilder (checkoutEnv amount)).2 out tr) :
-    let pool : List String := ["db.save", "stripe.charge", "db.save"]
+    let wfPos := (denote (ρ := effEnv) checkoutBuilder (checkoutEnv 50)).2
     (denote (ρ := effEnv) checkoutBuilder (checkoutEnv amount)).1 =
       (denote (ρ := effEnv) checkoutBuilder (altCheckoutEnv amount)).1 ∧
-    totalCost (fun _ : String => 10) (dedup pool) <
-      totalCost (fun _ : String => 10) pool ∧
-    (∀ name, Effect.Event.ext name ∈ tr → extValid name) := by
-  intro pool
-  -- 1. Pure fee non-interference under arbitrary capability swap `checkoutEnv ↔ altCheckoutEnv`
-  have hSwapEnv : RelEnv (effVarRel (fun _ => Int) (fun _ _ => True))
+    (∀ name, Effect.Event.ext name ∈ tr → extValid name) ∧
+    totalCost (fun _ : String => 10) (dedup (Effect.declaredExts wfPos)) <
+      totalCost (fun _ : String => 10) (Effect.declaredExts wfPos) ∧
+    (∀ out' tr', Effect.Exec wfPos out' tr' →
+      ∀ name, Effect.Event.ext name ∈ tr' → extValid name) := by
+  intro wfPos
+  -- 1. Pure fee non-interference under count-preserving capability swap `checkoutEnv ↔ altCheckoutEnv`
+  let Rlen : Effect.Eff String String → Effect.Eff String String → Prop :=
+    fun p₁ p₂ => (Effect.declaredExts p₁).length = (Effect.declaredExts p₂).length
+  have hSwapBin : ∀ (c : Effect.Eff String String → Effect.Eff String String → Effect.Eff String String),
+      (∀ a b, Effect.declaredExts (c a b) = Effect.declaredExts a ++ Effect.declaredExts b) →
+      Rel (effVarRel (fun _ => Int) Rlen) (fun _ _ inner => inner) EffBinTy c c := by
+    intro c hc a₁ a₂ ha b₁ b₂ hb
+    have ha' : Rlen a₁ a₂ := (effVarRel_eff (fun _ => Int) Rlen a₁ a₂).mp ha
+    have hb' : Rlen b₁ b₂ := (effVarRel_eff (fun _ => Int) Rlen b₁ b₂).mp hb
+    apply (effVarRel_eff (fun _ => Int) Rlen (c a₁ b₁) (c a₂ b₂)).mpr
+    dsimp [Rlen] at ha' hb' ⊢
+    rw [hc, hc, List.length_append, List.length_append, ha', hb']
+  have hSwapEnv : RelEnv (effVarRel (fun _ => Int) Rlen)
       (fun _ _ inner => inner) (checkoutEnv amount) (altCheckoutEnv amount) := by
-    refine ⟨rfl, ?_, ?_, ?_, trivial, trivial, trivial⟩
-    · intro _ _ _ _ _ _; trivial
-    · intro _ _ _ _ _ _; trivial
-    · intro _ _ _; trivial
+    refine ⟨rfl, ?_, hSwapBin Effect.Eff.seq (fun _ _ => rfl),
+            hSwapBin Effect.Eff.par (fun _ _ => rfl), ?_, rfl, rfl, trivial⟩
+    · intro p₁ p₂ hp
+      have hp' : Rlen p₁ p₂ := (effVarRel_eff (fun _ => Int) Rlen p₁ p₂).mp hp
+      exact congrArg Int.ofNat hp'
+    · intro p₁ p₂ hp; exact hp
   have hFeeEq :
       denote (ρ := effEnv) (.fst checkoutBuilder) (checkoutEnv amount) =
       denote (ρ := effEnv) (.fst checkoutBuilder) (altCheckoutEnv amount) :=
-    parametric_capability_noninterference (fun _ => Int) (fun _ _ => True) rfl
+    parametric_capability_noninterference (fun _ => Int) Rlen rfl
       (.fst checkoutBuilder) (checkoutEnv amount) (altCheckoutEnv amount) hSwapEnv
-  -- 2. Parametric capability containment → deduplicated `[E]` certificate on `Effect.Exec`
+  -- 2. Diagonal `CapEnvPreserves` accepts `declaredExtCount` alongside capabilities
+  let allowed : List String := ["db.save", "stripe.charge"]
   let P : Effect.Eff String String → Prop :=
-    fun p => ∀ name ∈ Effect.declaredExts p, name ∈ pool
-  have hBin : ∀ (c : Effect.Eff String String → Effect.Eff String String → Effect.Eff String String),
-      (∀ a b, Effect.declaredExts (c a b) = Effect.declaredExts a ++ Effect.declaredExts b) →
-      Rel (effVarRel (fun _ => Int) (fun a b => P a ∧ P b)) (fun _ _ inner => inner) EffBinTy c c := by
-    intro c hc a₁ a₂ ha b₁ b₂ hb
-    have ha' : P a₁ ∧ P a₂ := (effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha
-    have hb' : P b₁ ∧ P b₂ := (effVarRel_eff (fun _ => Int) _ b₁ b₂).mp hb
-    exact (effVarRel_eff (fun _ => Int) _ (c a₁ b₁) (c a₂ b₂)).mpr
-      ⟨fun n hn => by rw [hc] at hn; exact (List.mem_append.mp hn).elim (ha'.1 n) (hb'.1 n),
-       fun n hn => by rw [hc] at hn; exact (List.mem_append.mp hn).elim (ha'.2 n) (hb'.2 n)⟩
-  have hBrk : Rel (effVarRel (fun _ => Int) (fun a b => P a ∧ P b)) (fun _ _ inner => inner)
-      EffUnaryTy (Effect.Eff.bracket "dbConn") (Effect.Eff.bracket "dbConn") := by
+    fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowed
+  have hObsDiag : Rel (effVarRel (fun _ => Int) (fun a b => a = b ∧ P a))
+      (fun _ _ inner => inner) EffObsTy declaredExtCount declaredExtCount := by
     intro a₁ a₂ ha
-    exact ha
+    exact congrArg declaredExtCount ((effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha).1
+  have hBinDiag : ∀ (c : Effect.Eff String String → Effect.Eff String String → Effect.Eff String String),
+      (∀ a b, Effect.declaredExts (c a b) = Effect.declaredExts a ++ Effect.declaredExts b) →
+      Rel (effVarRel (fun _ => Int) (fun a b => a = b ∧ P a)) (fun _ _ inner => inner) EffBinTy c c := by
+    intro c hc a₁ a₂ ha b₁ b₂ hb
+    have ha' := (effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha
+    have hb' := (effVarRel_eff (fun _ => Int) _ b₁ b₂).mp hb
+    refine (effVarRel_eff (fun _ => Int) _ (c a₁ b₁) (c a₂ b₂)).mpr ⟨?_, ?_⟩
+    · rw [ha'.1, hb'.1]
+    · intro n hn; rw [hc] at hn; exact (List.mem_append.mp hn).elim (ha'.2 n) (hb'.2 n)
+  have hBrkDiag : Rel (effVarRel (fun _ => Int) (fun a b => a = b ∧ P a))
+      (fun _ _ inner => inner) EffUnaryTy (Effect.Eff.bracket "dbConn") (Effect.Eff.bracket "dbConn") := by
+    intro a₁ a₂ ha
+    have ha' := (effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha
+    exact (effVarRel_eff (fun _ => Int) _ _ _).mpr ⟨congrArg (Effect.Eff.bracket "dbConn") ha'.1, ha'.2⟩
   have hCapDb : P (.ext "db.save") := by
-    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [pool]
+    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [allowed]
   have hCapSt : P (.ext "stripe.charge") := by
-    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [pool]
+    intro n hn; simp [Effect.declaredExts] at hn; subst hn; simp [allowed]
   have hCapEnv : CapEnvPreserves (fun _ => Int) P (checkoutEnv amount) :=
-    ⟨rfl, hBin Effect.Eff.seq (fun _ _ => rfl), hBin Effect.Eff.par (fun _ _ => rfl),
-     hBrk, ⟨hCapDb, hCapDb⟩, ⟨hCapSt, hCapSt⟩, trivial⟩
-  have hCert := parametric_capability_external_cert (fun _ => Int) pool extValid
+    ⟨rfl, hObsDiag, hBinDiag Effect.Eff.seq (fun _ _ => rfl),
+     hBinDiag Effect.Eff.par (fun _ _ => rfl), hBrkDiag,
+     ⟨rfl, hCapDb⟩, ⟨rfl, hCapSt⟩, trivial⟩
+  have hCert := parametric_capability_external_cert (fun _ => Int) allowed extValid
     (.snd checkoutBuilder) (checkoutEnv amount) hCapEnv
-  have hPoolOk : AllHold extValid (dedup pool) := by
+  have hAllowedOk : AllHold extValid allowed := by
+    intro a ha; simp [allowed] at ha; rcases ha with rfl | rfl <;> assumption
+  -- 3. `Effect.effectExternalCert_dedup` on the assembled `wfPos` (where `"db.save"` repeats)
+  have hDedupCert := Effect.effectExternalCert_dedup extValid wfPos
+  have hDedupOk : AllHold extValid (dedup (Effect.declaredExts wfPos)) := by
     intro a ha
-    have hd : dedup pool = ["stripe.charge", "db.save"] := rfl
+    have hd : dedup (Effect.declaredExts wfPos) = ["stripe.charge", "db.save"] := rfl
     rw [hd] at ha; simp at ha; rcases ha with rfl | rfl <;> assumption
-  exact ⟨hFeeEq, by decide, hCert.sound hPoolOk out tr hExec⟩
+  exact ⟨hFeeEq, hCert.sound hAllowedOk out tr hExec, by decide, hDedupCert.sound hDedupOk⟩
 
 /-! ## 6. `Affine` Positive Scenarios (`Copy` Closure Capture & Branching `Once`) -/
 

@@ -12,11 +12,12 @@ import Residual.Kernel.Effect
     2. `Effect.effectExternalCert` / `effectExternalCert_dedup`: `declaredExts prog` forms
        a `Cert` checklist for runtime external calls, contracted via `dedup`.
     3. `parametric_capability_preservation` & `parametric_capability_external_cert`:
-       when `"Eff"` is held abstract as `.tvar "Eff"` and every capability/combinator in
-       `γ : SemEnv ρ Γ` preserves an effect invariant `P` (`CapEnvPreserves`), any pure
-       `Boundary.Term` dynamically assembling an `"Eff"` workflow preserves `P`—yielding a
-       `Cert` over `dedup allowedPool` for every runtime `Effect.Exec` trace without policy
-       assumptions or AST scans of `build`.
+       when `"Eff"` is held abstract as `.tvar "Eff"` and `"Eff"` capabilities/combinators in
+       `γ : SemEnv ρ Γ` satisfy the diagonal invariant `CapEnvPreserves` (`a = b ∧ P a`,
+       allowing arbitrary `"Eff"` observers alongside capabilities), any pure `Boundary.Term`
+       dynamically assembling an `"Eff"` workflow preserves `P`—yielding a `Cert` over
+       `allowedPool` for every runtime `Effect.Exec` trace without policy assumptions or AST
+       scans of `build`.
     4. `parametric_capability_noninterference`: explicitly characterizes when varying `"Eff"`
        capabilities in `γ₁` vs. `γ₂` leaves concrete pure outputs unchanged.
 
@@ -67,14 +68,16 @@ theorem effVarRel_eff {Ext Res : Type} (fallback : String → Type)
     effVarRel fallback R "Eff" a b ↔ R a b := by
   simp [effVarRel]
 
-/-- Capability-environment invariant: every `"Eff"` value and combinator in `γ` preserves `P`. -/
+/-- Diagonal capability-environment invariant: `"Eff"` capabilities and combinators in `γ`
+    preserve `P`, while any `"Eff"` observer (`Eff → Int`, etc.) is automatically accepted
+    via the equality component `a = b`. -/
 abbrev CapEnvPreserves {Ext Res : Type} (fallback : String → Type)
     (P : Effect.Eff Ext Res → Prop) {Γ : List RTy}
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ) : Prop :=
-  RelEnv (effVarRel fallback (fun a b => P a ∧ P b)) (fun _ _ inner => inner) γ γ
+  RelEnv (effVarRel fallback (fun a b => a = b ∧ P a)) (fun _ _ inner => inner) γ γ
 
-/-- Parametric capability preservation: for any `pol`, `m`, and environment `γ` whose `"Eff"`
-    capabilities preserve `P`, any workflow assembled by `build` satisfies `P`. -/
+/-- Parametric capability preservation: for any `pol`, `m`, and environment `γ` satisfying
+    `CapEnvPreserves fallback P γ`, any workflow assembled by `build` satisfies `P`. -/
 theorem parametric_capability_preservation
     {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
     (fallback : String → Type)
@@ -85,19 +88,19 @@ theorem parametric_capability_preservation
     P (denote (ρ := effTypeEnv Ext Res fallback) build γ) := by
   let Rbox : BoxRel (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
     fun _ _ inner => inner
-  have hResp : RespectsRel (effVarRel fallback (fun a b => P a ∧ P b)) Rbox build :=
+  have hResp : RespectsRel (effVarRel fallback (fun a b => a = b ∧ P a)) Rbox build :=
     AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
       build (AllGates.trivial build)
-  have hOut := fundamental_theorem (effVarRel fallback (fun a b => P a ∧ P b)) Rbox
+  have hOut := fundamental_theorem (effVarRel fallback (fun a b => a = b ∧ P a)) Rbox
     build hResp γ γ hCap
-  exact ((effVarRel_eff fallback (fun a b => P a ∧ P b) _ _).mp hOut).1
+  exact ((effVarRel_eff fallback (fun a b => a = b ∧ P a) _ _).mp hOut).2
 
 /-- Certificate bridge from pure capability-bounded construction to `Effect.Exec`:
-    if every `"Eff"` capability in `γ` declares externals only within `allowedPool`, then
-    verifying `extValid` on `dedup allowedPool` guarantees that every runtime `.ext` event
+    if `"Eff"` capabilities in `γ` declare externals only within `allowedPool`, then
+    verifying `extValid` on `allowedPool` guarantees that every runtime `.ext` event
     emitted when executing `denote build γ` satisfies `extValid`. -/
 theorem parametric_capability_external_cert
-    {Ext Res : Type} [DecidableEq Ext]
+    {Ext Res : Type}
     {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
     (fallback : String → Type)
     (allowedPool : List Ext)
@@ -106,7 +109,7 @@ theorem parametric_capability_external_cert
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
     (hCap : CapEnvPreserves fallback
       (fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowedPool) γ) :
-    Cert extValid (dedup allowedPool)
+    Cert extValid allowedPool
       (∀ out tr,
         Effect.Exec (denote (ρ := effTypeEnv Ext Res fallback) build γ) out tr →
         ∀ name, Effect.Event.ext name ∈ tr → extValid name) := by
@@ -116,7 +119,7 @@ theorem parametric_capability_external_cert
     parametric_capability_preservation fallback _ build γ hCap
   have hInDecl : name ∈ Effect.declaredExts (denote (ρ := effTypeEnv Ext Res fallback) build γ) :=
     Effect.effect_external_containment hExec name hMem
-  exact hPool name ((mem_dedup allowedPool name).mpr (hSub name hInDecl))
+  exact hPool name (hSub name hInDecl)
 
 /-! ## 3. Explicit Capability-Swap Non-Interference on Concrete Outputs -/
 

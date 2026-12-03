@@ -20,6 +20,8 @@ import Residual.Bridge.EffectBridge
   | `positive_seal_integrity` | Drop `OwnerGatesValid` (keep `hIntroOnlyOwner`) | `unchecked_owner_gate_violates_seal` |
   | `secret_cannot_leak_to_int` | Drop `hElimOnlyRunner` (keep `m ≠ runner`) | `open_elim_leaks_secret` |
   | `secret_cannot_leak_to_int` | Drop `m ≠ runner` (keep `hElimOnlyRunner`) | `runner_module_can_observe_secret` |
+  | `declassification_noninterference` | Drop `hElimOnlyRunner` (keep `m ≠ runner`, `hDeclass`, `hPub`) | `declass_open_elim_breaks_noninterference` |
+  | `declassification_noninterference` | Drop `m ≠ runner` (keep `hElimOnlyRunner`, `hDeclass`, `hPub`) | `declass_runner_module_breaks_noninterference` |
   | `bisealed_adt_representation_independence` | Drop `hIntro` (keep `hElim`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_intro_breaks_rep_indep` |
   | `bisealed_adt_representation_independence` | Drop `hElim` (keep `hIntro`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_elim_breaks_rep_indep` |
   | `bisealed_adt_representation_independence` | Drop `m ≠ owner` (keep `hIntro`, `hElim`, `hOpRel`, `hxRel`) | `bisealed_owner_module_breaks_rep_indep` |
@@ -97,6 +99,38 @@ theorem runner_module_can_observe_secret :
     ∃ (f : Term pol "runner" [] (.arr (.box "Secret" .int) .int)),
       denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 :=
   ⟨fun mod h => by simpa using h, .lam (.unwrap "Secret" rfl (.var .here)), by decide⟩
+
+/-- Dropping `hElimOnlyRunner` in `declassification_noninterference` (while keeping `"app" ≠ "runner"`,
+    `hDeclass`, and `hPub`) lets `"app"` bypass `d` and unwrap `Box "Secret" .int` directly. -/
+theorem declass_open_elim_breaks_noninterference :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ _ => true }
+    let PublicEq : Int → Int → Prop := fun _ _ => True
+    let d : Int → Int := fun _ => 0
+    ("app" : Mod) ≠ "runner" ∧
+    (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
+    PublicEq 1 2 ∧
+    ∃ (client : Term pol "app" []
+        (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
+      denote (ρ := fun _ => Int) client () d 1 ≠
+      denote (ρ := fun _ => Int) client () d 2 :=
+  ⟨by decide, fun _ _ _ => rfl, trivial,
+   .lam (.lam (.unwrap "Secret" rfl (.var .here))), by decide⟩
+
+/-- Dropping `m ≠ runner` in `declassification_noninterference` (while keeping `hElimOnlyRunner`,
+    `hDeclass`, and `hPub`) lets `"runner"` bypass `d` and unwrap `Box "Secret" .int` directly. -/
+theorem declass_runner_module_breaks_noninterference :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
+    let PublicEq : Int → Int → Prop := fun _ _ => True
+    let d : Int → Int := fun _ => 0
+    (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
+    (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
+    PublicEq 1 2 ∧
+    ∃ (client : Term pol "runner" []
+        (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
+      denote (ρ := fun _ => Int) client () d 1 ≠
+      denote (ρ := fun _ => Int) client () d 2 :=
+  ⟨fun mod h => by simpa using h, fun _ _ _ => rfl, trivial,
+   .lam (.lam (.unwrap "Secret" rfl (.var .here))), by decide⟩
 
 /-! ### 4. `Boundary`: Bi-Sealed ADT Hypotheses (`hIntro`, `hElim`, `m ≠ owner`) -/
 
@@ -271,7 +305,7 @@ theorem release_before_acquire_breaks_prefixSafe :
 
 /-- Dropping `CapEnvPreserves` in `parametric_capability_external_cert` (by injecting an
     unguarded constructor `0 ↦ .ext "rm_rf"` outside `allowedPool := ["db.save"]`) allows
-    `build` to emit an unauthorized runtime `.ext "rm_rf"` event even when `dedup allowedPool`
+    `build` to emit an unauthorized runtime `.ext "rm_rf"` event even when `allowedPool`
     satisfies `extValid`. -/
 theorem unguarded_capability_breaks_external_containment :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => false, canElim := fun _ _ => false }
@@ -282,7 +316,7 @@ theorem unguarded_capability_breaks_external_containment :
     let γ : SemEnv ρ [.arr .int (.tvar "Eff")] := (rawCap, ())
     let build : Term pol "app" [.arr .int (.tvar "Eff")] (.tvar "Eff") :=
       .app (.var .here) (.litInt 0)
-    AllHold extValid (dedup allowedPool) ∧
+    AllHold extValid allowedPool ∧
     ¬ CapEnvPreserves (fun _ => Int)
         (fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowedPool) γ ∧
     ∃ out tr,
@@ -291,13 +325,11 @@ theorem unguarded_capability_breaks_external_containment :
       ¬ extValid "rm_rf" := by
   intro pol ρ allowedPool extValid rawCap γ build
   refine ⟨?_, ?_, .ok, [.ext "rm_rf"], Effect.Exec.ext_run, List.mem_cons_self .., by decide⟩
-  · intro a ha
-    have hd : dedup allowedPool = ["db.save"] := rfl
-    rw [hd] at ha; exact List.mem_singleton.mp ha
+  · intro a ha; exact List.mem_singleton.mp ha
   · intro hCap
     have h0 := hCap.1 (0 : Int) (0 : Int) rfl
     have hIn : "rm_rf" ∈ allowedPool :=
-      ((effVarRel_eff (fun _ => Int) _ _ _).mp h0).1 "rm_rf" (List.mem_cons_self ..)
+      ((effVarRel_eff (fun _ => Int) _ _ _).mp h0).2 "rm_rf" (List.mem_cons_self ..)
     simp [allowedPool] at hIn
 
 end Residual.Audit

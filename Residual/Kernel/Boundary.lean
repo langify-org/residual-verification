@@ -558,22 +558,84 @@ theorem rel_eq_of_firstOrder {ρ : String → Type} {Rbox : BoxRel ρ ρ} :
   | .arr _ _,  hfo, _,  _,  _ => by cases hfo
   | .box _ _,  hfo, _,  _,  _ => by cases hfo
 
-/-- Selective declassification non-interference for any `client` in module `m ≠ runner`. -/
+private def RTy.rsize : RTy → Nat
+  | .int | .bool | .tvar _ => 1
+  | .pair a b | .sum a b | .arr a b => 1 + a.rsize + b.rsize
+  | .list a | .box _ a => 1 + a.rsize
+
+private abbrev DeclBoxRel {ρ : String → Type} (S : Tag) {τ : RTy}
+    (PublicEq : SemTy ρ τ → SemTy ρ τ → Prop) : BoxRel ρ ρ :=
+  fun tag a inner v₁ v₂ =>
+    (tag = S ∧ ∃ hτ : a = τ, PublicEq (hτ ▸ v₁) (hτ ▸ v₂)) ∨ inner v₁ v₂
+
+private theorem listRel_iff_eq {α : Type} {R : α → α → Prop} (hR : ∀ x y, R x y ↔ x = y) :
+    ∀ (l₁ l₂ : List α), ListRel R l₁ l₂ ↔ l₁ = l₂ := by
+  intro l₁ l₂
+  refine ⟨fun h => ?_, fun he => ?_⟩
+  · induction h with
+    | nil => rfl
+    | cons hx _ ih => rw [(hR _ _).mp hx, ih]
+  · subst he
+    induction l₁ with
+    | nil => exact .nil
+    | cons x _ ih => exact .cons ((hR x x).mpr rfl) ih
+
+private theorem declRel_iff_eq {ρ : String → Type} (S : Tag) {τ : RTy}
+    (PublicEq : SemTy ρ τ → SemTy ρ τ → Prop) :
+    ∀ (σ : RTy), σ.rsize ≤ τ.rsize → ∀ (v₁ v₂ : SemTy ρ σ),
+      Rel (fun _ a b => a = b) (DeclBoxRel S PublicEq) σ v₁ v₂ ↔ v₁ = v₂
+  | .int,      _, _,  _  => Iff.rfl
+  | .bool,     _, _,  _  => Iff.rfl
+  | .tvar _,   _, _,  _  => Iff.rfl
+  | .pair a b, h, p₁, p₂ => by
+      have ha := declRel_iff_eq S PublicEq a (by simp only [RTy.rsize] at h; omega)
+      have hb := declRel_iff_eq S PublicEq b (by simp only [RTy.rsize] at h; omega)
+      exact ⟨fun hr => Prod.ext ((ha _ _).mp hr.1) ((hb _ _).mp hr.2),
+             fun he => by subst he; exact ⟨(ha _ _).mpr rfl, (hb _ _).mpr rfl⟩⟩
+  | .sum a b,  h, s₁, s₂ => by
+      have ha := declRel_iff_eq S PublicEq a (by simp only [RTy.rsize] at h; omega)
+      have hb := declRel_iff_eq S PublicEq b (by simp only [RTy.rsize] at h; omega)
+      refine ⟨fun hr => ?_, fun he => ?_⟩
+      · cases s₁ <;> cases s₂ <;> simp [Rel] at hr
+        · exact congrArg Sum.inl ((ha _ _).mp hr)
+        · exact congrArg Sum.inr ((hb _ _).mp hr)
+      · subst he
+        cases s₁
+        · exact (ha _ _).mpr rfl
+        · exact (hb _ _).mpr rfl
+  | .list a,   h, l₁, l₂ =>
+      listRel_iff_eq (declRel_iff_eq S PublicEq a (by simp only [RTy.rsize] at h; omega)) l₁ l₂
+  | .arr a b,  h, f₁, f₂ => by
+      have ha := declRel_iff_eq S PublicEq a (by simp only [RTy.rsize] at h; omega)
+      have hb := declRel_iff_eq S PublicEq b (by simp only [RTy.rsize] at h; omega)
+      refine ⟨fun hr => ?_, fun he => ?_⟩
+      · funext x; exact (hb _ _).mp (hr x x ((ha x x).mpr rfl))
+      · subst he; intro x₁ x₂ hx
+        have hxe : x₁ = x₂ := (ha _ _).mp hx
+        subst hxe; exact (hb _ _).mpr rfl
+  | .box _ a,  h, v₁, v₂ => by
+      have ha := declRel_iff_eq S PublicEq a (by simp only [RTy.rsize] at h; omega)
+      have hne : a ≠ τ := fun he => by subst he; simp only [RTy.rsize] at h; omega
+      refine ⟨fun hr => ?_, fun he => Or.inr ((ha _ _).mpr he)⟩
+      rcases hr with ⟨_, hτ, _⟩ | hinner
+      · exact absurd hτ hne
+      · exact (ha _ _).mp hinner
+
+/-- Selective declassification non-interference for any `client` in module `m ≠ runner`
+    over an arbitrary payload type `τ` (including higher-order functions and nested `.box`es). -/
 theorem declassification_noninterference
     {pol : BoundaryPolicy} {m : Mod} {ρ : String → Type}
     {S : Tag} {runner : Mod}
     (hElimOnlyRunner : ∀ mod, pol.canElim S mod = true → mod = runner)
     (hNotRunner : m ≠ runner)
-    {τ : RTy} (hFO : τ.firstOrderNoBox = true)
+    {τ : RTy}
     (client : Term pol m [] (.arr (.arr (.box S τ) .int) (.arr (.box S τ) .int)))
     (PublicEq : SemTy ρ τ → SemTy ρ τ → Prop)
     (d : SemTy ρ τ → Int)
     (hDeclass : ∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂)
     (x₁ x₂ : SemTy ρ τ) (hPub : PublicEq x₁ x₂) :
     denote (ρ := ρ) client () d x₁ = denote (ρ := ρ) client () d x₂ := by
-  let Rbox : BoxRel ρ ρ := fun tag a inner v₁ v₂ =>
-    (tag = S ∧ ∃ hτ : a = τ, PublicEq (hτ ▸ v₁) (hτ ▸ v₂)) ∨ inner v₁ v₂
-  have hResp : RespectsRel (fun _ a b => a = b) Rbox client :=
+  have hResp : RespectsRel (fun _ a b => a = b) (DeclBoxRel S PublicEq) client :=
     AllGates.mono
       (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
       (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
@@ -582,12 +644,12 @@ theorem declassification_noninterference
         | Or.inl ⟨htag, _⟩ => absurd (hElimOnlyRunner m (htag ▸ hA)) hNotRunner
         | Or.inr hinner => hinner)
       client (AllGates.trivial client)
-  have hC := fundamental_theorem (fun _ a b => a = b) Rbox client hResp () () trivial
-  have hdRel : Rel (fun _ a b => a = b) Rbox (.arr (.box S τ) .int) d d := by
+  have hC := fundamental_theorem (fun _ a b => a = b) (DeclBoxRel S PublicEq) client hResp () () trivial
+  have hdRel : Rel (fun _ a b => a = b) (DeclBoxRel S PublicEq) (.arr (.box S τ) .int) d d := by
     intro y₁ y₂ hy
     rcases hy with ⟨_, hτ, hpy⟩ | hinner
     · cases hτ; exact hDeclass y₁ y₂ hpy
-    · exact congrArg d (rel_eq_of_firstOrder hFO hinner)
+    · exact congrArg d ((declRel_iff_eq S PublicEq τ (Nat.le_refl _) y₁ y₂).mp hinner)
   exact hC d d hdRel x₁ x₂ (Or.inl ⟨rfl, rfl, hPub⟩)
 
 abbrev ADTBoxRel {ρ₁ ρ₂ : String → Type} (T : Tag)
