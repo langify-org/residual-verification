@@ -250,12 +250,16 @@ theorem branch_guarded_wrap_leaves_residual_gate (n : Int) :
     let openGate : OwnerGate appPol "auth" := .wrapSite (Γ := [.int]) (.var .here)
     realSealPipeline.run (.wholeTerm (branchGuardedWrap n)) = .approx [.ownerGate openGate] ∧
     ¬ openGate.holds (ρ := effEnv) "Positive" posPred ∧
-    denote (ρ := effEnv) (τ := .box "Positive" .int) (branchGuardedWrap (-5)) () = 1 := by
+    denote (ρ := effEnv) (τ := .box "Positive" .int) (branchGuardedWrap n) () > 0 := by
   intro openGate
-  refine ⟨rfl, ?_, rfl⟩
-  intro h
-  have h0 : (0 : Int) > 0 := h (0, ()) ⟨rfl, trivial⟩
-  omega
+  refine ⟨rfl, ?_, ?_⟩
+  · intro h
+    have h0 : (0 : Int) > 0 := h (0, ()) ⟨rfl, trivial⟩
+    omega
+  · show (if decide ((0 : Int) < n) = true then n else 1) > 0
+    by_cases h : (0 : Int) < n
+    · simp [h]
+    · simp [h]
 
 /-! ## 3. Multi-Module `ModuleDAG` Scenarios (Positive Seal, Negative Seal, Bi-Sealed Refactor) -/
 
@@ -664,10 +668,8 @@ theorem capability_observer_checkout_and_dedup
   let allowed : List String := ["db.save", "stripe.charge"]
   let P : Effect.Eff String String → Prop :=
     fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowed
-  have hObsDiag : Rel (effVarRel (fun _ => Int) (fun a b => a = b ∧ P a))
-      (fun _ _ inner => inner) EffObsTy declaredExtCount declaredExtCount := by
-    intro a₁ a₂ ha
-    exact congrArg declaredExtCount ((effVarRel_eff (fun _ => Int) _ a₁ a₂).mp ha).1
+  have hObsDiag :=
+    capEnv_accepts_first_order_observer (σ := .int) (fun _ => Int) P rfl declaredExtCount
   have hBinDiag : ∀ (c : Effect.Eff String String → Effect.Eff String String → Effect.Eff String String),
       (∀ a b, Effect.declaredExts (c a b) = Effect.declaredExts a ++ Effect.declaredExts b) →
       Rel (effVarRel (fun _ => Int) (fun a b => a = b ∧ P a)) (fun _ _ inner => inner) EffBinTy c c := by

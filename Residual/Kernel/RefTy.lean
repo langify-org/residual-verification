@@ -48,12 +48,6 @@ theorem hasRefTy_meet {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
              · exact hr₁ r h1
              · exact hr₂ r h2⟩⟩
 
-/-- Erasing refinements preserves the underlying structural shape. -/
-theorem eraseRef_sound {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
-    (v : V) (τ : RefTy S R) (h : HasRefTy SS RS v τ) :
-    SS.hasShape v τ.shape :=
-  h.1
-
 /-- Subtyping factors into structural subtyping and refinement entailment. -/
 theorem subtyping_orthogonal {V S R : Type} (SS : ShapeSystem V S) (RS : RefSystem V R)
     (τ₁ τ₂ : RefTy S R)

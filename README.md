@@ -59,7 +59,7 @@ Residual/
 └── Audit/                        -- [4. Anti-Rot Counterexamples & Concrete Scenarios]
     ├── AlgebraCounterexamples.lean -- Hypothesis-to-counterexample witnesses for Algebra
     ├── KernelCounterexamples.lean  -- Single-hypothesis-drop counterexamples for Kernel
-    ├── BridgeCounterexamples.lean  -- Single-hypothesis-drop counterexamples for Bridge
+    ├── BridgeCounterexamples.lean  -- Single-hypothesis-drop & non-extension witnesses for Bridge
     └── Scenarios.lean              -- End-to-end scenarios (trySeal, addPos, Pos/Neg/ADT ModuleDAGs, FSM)
 ```
 

@@ -60,7 +60,7 @@ Residual/
 └── Audit/                        -- [4. 反例・シナリオ層] 仮定と反例の対応表に基づく機械検証済み反例とシナリオ
     ├── AlgebraCounterexamples.lean -- Algebra 層の仮定と反例の対応検証
     ├── KernelCounterexamples.lean  -- Kernel 層の単一仮定除去（single-hypothesis-drop）反例集
-    ├── BridgeCounterexamples.lean  -- Bridge 層の単一仮定除去反例集
+    ├── BridgeCounterexamples.lean  -- Bridge 層の単一仮定除去反例および非拡張例
     └── Scenarios.lean              -- 具体シナリオ（trySeal, addPos, 正/負/ADT ModuleDAG, FSM）
 ```
 
@@ -81,7 +81,7 @@ Residual/
 ### 現時点のスコープ制限（Current Limitations）
 
 - **`.box tag τ` におけるキャリア型 `τ` の露出**：`.box tag τ` は公開されたキャリア型 `τ` 上の不変条件・内部エンコーディングを隠蔽します（`bisealed_adt_representation_independence`, `dag_bisealed_refactor_cert`）。異なるキャリア型（`Int × Int` と `Int` など）をモジュール境界越しに隠蔽するには抽象型メンバ（存在型モジュール）への拡張が必要です（異型キャリア間の表現独立性自体は `.tvar` パラメトリシティによる `free_theorem_abstract_rep_independence` で扱っています）。
-- **`wrap` ゲートの分岐条件非感応性**：`OwnerGatesValid` は `wrap` サイトに入力環境不変条件 `EnvBoxValid` を渡す（`Pos + Pos → Pos` 等を検証可能にする）一方、外側の `ite` / `caseSum` の分岐条件は引き継ぎません。そのため `ite` でガードした `wrap x` は証明不能な開いたゲート（`∀ x, P x`）を残余として残し（`branch_guarded_wrap_leaves_residual_gate`）、到達不能な閉じたゲートを下流の反証器が棄却した場合にのみ `.exact [wholeTerm]` へロールバックします（`dead_code_approx_rollback`）。動的条件分岐を伴うスマートコンストラクタは `trySeal`（`trySeal_smart_constructor_discharged`）で表現します。
+- **`wrap` ゲートの分岐条件非感応性**：`OwnerGatesValid` は `wrap` サイトに入力環境不変条件 `EnvBoxValid` を渡す（`Pos + Pos → Pos` 等を検証可能にする）一方、外側の `ite` / `caseSum` の分岐条件は引き継ぎません。そのため `ite` でガードした `wrap x` は証明不能な開いたゲート（`∀ x, P x`）を残余として残し（`branch_guarded_wrap_leaves_residual_gate`）、到達不能な閉じたゲートを下流の反証器が棄却した場合には `.exact [wholeTerm]` へロールバックします（`dead_code_approx_rollback`）。動的条件分岐を伴うスマートコンストラクタは `trySeal`（`trySeal_smart_constructor_discharged`）で表現します。
 
 ---
 

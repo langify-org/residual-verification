@@ -11,10 +11,10 @@ import Residual.Kernel.Effect
     2. `parametric_capability_preservation` & `parametric_capability_external_cert`:
        when `"Eff"` is held abstract as `.tvar "Eff"` and `"Eff"` capabilities/combinators in
        `γ : SemEnv ρ Γ` satisfy the diagonal invariant `CapEnvPreserves` (`a = b ∧ P a`,
-       allowing arbitrary `"Eff"` observers alongside capabilities), any pure `Boundary.Term`
-       dynamically assembling an `"Eff"` workflow preserves `P`—yielding a `Cert` over
-       `allowedPool` for every runtime `Effect.Exec` trace without policy assumptions or AST
-       scans of `build`.
+       allowing arbitrary first-order `"Eff"` observers alongside capabilities), any pure
+       `Boundary.Term` dynamically assembling an `"Eff"` workflow preserves `P`—yielding a
+       `Cert` over `allowedPool` for every runtime `Effect.Exec` trace without policy
+       assumptions or AST scans of `build`.
     3. `parametric_capability_noninterference`: explicitly characterizes when varying `"Eff"`
        capabilities in `γ₁` vs. `γ₂` leaves concrete pure outputs unchanged.
 
@@ -60,8 +60,8 @@ theorem effVarRel_eff {Ext Res : Type} (fallback : String → Type)
   simp [effVarRel]
 
 /-- Diagonal capability-environment invariant: `"Eff"` capabilities and combinators in `γ`
-    preserve `P`, while any `"Eff"` observer (`Eff → Int`, etc.) is automatically accepted
-    via the equality component `a = b`. -/
+    preserve `P`, while any first-order `"Eff"` observer (`Eff → σ` for concrete observable `σ`,
+    see `capEnv_accepts_first_order_observer`) is automatically accepted via `a = b`. -/
 abbrev CapEnvPreserves {Ext Res : Type} (fallback : String → Type)
     (P : Effect.Eff Ext Res → Prop) {Γ : List RTy}
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ) : Prop :=
@@ -146,6 +146,44 @@ private theorem rel_eq_of_concreteObservable {ρ : String → Type}
   | .tvar _,   hco, _,  _,  _ => by cases hco
   | .arr _ _,  hco, _,  _,  _ => by cases hco
   | .box _ _,  hco, _,  _,  _ => by cases hco
+
+private theorem rel_refl_of_concreteObservable {ρ : String → Type}
+    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel ρ ρ} :
+    ∀ {τ : RTy}, τ.concreteObservable = true → ∀ (v : SemTy ρ τ), Rel Rvar Rbox τ v v
+  | .int,      _,   _  => rfl
+  | .bool,     _,   _  => rfl
+  | .pair _ _, hco, v  => by
+      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      exact ⟨rel_refl_of_concreteObservable hco.1 v.1, rel_refl_of_concreteObservable hco.2 v.2⟩
+  | .sum _ _,  hco, s  => by
+      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      cases s
+      · exact rel_refl_of_concreteObservable hco.1 _
+      · exact rel_refl_of_concreteObservable hco.2 _
+  | .list a,   hco, xs => by
+      have hsub : ∀ (l : List (SemTy ρ a)), ListRel (Rel Rvar Rbox a) l l := by
+        intro l
+        induction l with
+        | nil => exact .nil
+        | cons x _ ih => exact .cons (rel_refl_of_concreteObservable (τ := a) hco x) ih
+      exact hsub xs
+  | .tvar _,   hco, _  => by cases hco
+  | .arr _ _,  hco, _  => by cases hco
+  | .box _ _,  hco, _  => by cases hco
+
+/-- Every first-order observer `Eff → σ` (`σ.concreteObservable = true`) is automatically
+    accepted by the diagonal `CapEnvPreserves` relation for arbitrary `P`. -/
+theorem capEnv_accepts_first_order_observer
+    {Ext Res : Type} (fallback : String → Type)
+    (P : Effect.Eff Ext Res → Prop)
+    {σ : RTy} (hσ : σ.concreteObservable = true)
+    (obs : Effect.Eff Ext Res → SemTy (effTypeEnv Ext Res fallback) σ) :
+    Rel (effVarRel fallback (fun a b => a = b ∧ P a)) (fun _ _ inner => inner)
+      (.arr (.tvar "Eff") σ) obs obs := by
+  intro a b hab
+  have h := (effVarRel_eff fallback (fun a b => a = b ∧ P a) a b).mp hab
+  rw [h.1]
+  exact rel_refl_of_concreteObservable hσ (obs b)
 
 /-- Explicit capability-swap non-interference: if environments `γ₁` and `γ₂` are related by
     `RelEnv (effVarRel fallback R) (fun _ _ inner => inner) γ₁ γ₂`—meaning pure inputs are equal,

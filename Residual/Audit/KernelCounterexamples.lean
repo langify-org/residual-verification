@@ -20,6 +20,8 @@ import Residual.Kernel.Effect
   | `secret_cannot_leak_to_int` | Drop `m ≠ runner` (keep `hElimOnlyRunner`) | `runner_module_can_observe_secret` |
   | `declassification_noninterference` | Drop `hElimOnlyRunner` (keep `m ≠ runner`, `hDeclass`, `hPub`) | `declass_open_elim_breaks_noninterference` |
   | `declassification_noninterference` | Drop `m ≠ runner` (keep `hElimOnlyRunner`, `hDeclass`, `hPub`) | `declass_runner_module_breaks_noninterference` |
+  | `declassification_noninterference` | Drop `hDeclass` (keep `hElimOnlyRunner`, `m ≠ runner`, `hPub`) | `declass_unfaithful_declassifier_breaks` |
+  | `declassification_noninterference` | Drop `hPub` (keep `hElimOnlyRunner`, `m ≠ runner`, `hDeclass`) | `declass_unrelated_secrets_break` |
   | `bisealed_adt_representation_independence` | Drop `hIntro` (keep `hElim`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_intro_breaks_rep_indep` |
   | `bisealed_adt_representation_independence` | Drop `hElim` (keep `hIntro`, `m ≠ owner`, `hOpRel`, `hxRel`) | `bisealed_open_elim_breaks_rep_indep` |
   | `bisealed_adt_representation_independence` | Drop `m ≠ owner` (keep `hIntro`, `hElim`, `hOpRel`, `hxRel`) | `bisealed_owner_module_breaks_rep_indep` |
@@ -139,6 +141,39 @@ theorem declass_runner_module_breaks_noninterference :
       denote (ρ := fun _ => Int) client () d 2 :=
   ⟨fun mod h => by simpa using h, fun _ _ _ => rfl, trivial,
    .lam (.lam (.unwrap "Secret" rfl (.var .here))), by decide⟩
+
+/-- Dropping `hDeclass` in `declassification_noninterference` (while keeping `hElimOnlyRunner`,
+    `"app" ≠ "runner"`, and `hPub`) lets `"app"` call an unfaithful `d := id` to distinguish `1 ≠ 2`. -/
+theorem declass_unfaithful_declassifier_breaks :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
+    let PublicEq : Int → Int → Prop := fun _ _ => True
+    let d : Int → Int := fun x => x
+    (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
+    ("app" : Mod) ≠ "runner" ∧
+    PublicEq 1 2 ∧
+    ∃ (client : Term pol "app" []
+        (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
+      denote (ρ := fun _ => Int) client () d 1 ≠
+      denote (ρ := fun _ => Int) client () d 2 :=
+  ⟨fun mod h => by simpa using h, by decide, trivial,
+   .lam (.lam (.app (.var (.there .here)) (.var .here))), by decide⟩
+
+/-- Dropping `hPub` in `declassification_noninterference` (while keeping `hElimOnlyRunner`,
+    `"app" ≠ "runner"`, and `hDeclass`) distinguishes inputs `1` and `2` outside `PublicEq`. -/
+theorem declass_unrelated_secrets_break :
+    let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
+    let PublicEq : Int → Int → Prop := fun a b => a = b
+    let d : Int → Int := fun x => x
+    (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
+    ("app" : Mod) ≠ "runner" ∧
+    (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
+    ¬ PublicEq 1 2 ∧
+    ∃ (client : Term pol "app" []
+        (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
+      denote (ρ := fun _ => Int) client () d 1 ≠
+      denote (ρ := fun _ => Int) client () d 2 :=
+  ⟨fun mod h => by simpa using h, by decide, fun _ _ h => h, by decide,
+   .lam (.lam (.app (.var (.there .here)) (.var .here))), by decide⟩
 
 /-! ### 4. `Boundary`: Bi-Sealed ADT Hypotheses (`hIntro`, `hElim`, `m ≠ owner`) -/
 
