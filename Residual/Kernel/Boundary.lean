@@ -299,6 +299,42 @@ theorem AllGates.trivial {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {Γ τ
     AllGates (fun _ _ _ => True) (fun _ _ _ => True) (fun _ _ _ => True) e := by
   induction e <;> simp_all [AllGates]
 
+/-- Generic decidability of `AllGates` whenever the three gate slot predicates are decidable. -/
+def AllGates.decidable {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {W  : ∀ {Γ τ} (tag : Tag), pol.canIntro tag m = true → Term sig pol m Γ τ → Prop}
+    {TS : ∀ {τ}   (tag : Tag), pol.canIntro tag m = true → Term sig pol m [τ] .bool → Prop}
+    {U  : ∀ {Γ τ} (tag : Tag), pol.canElim  tag m = true → Term sig pol m Γ (.box tag τ) → Prop}
+    [∀ {Γ τ} tag h e, Decidable (W (Γ := Γ) (τ := τ) tag h e)]
+    [∀ {τ}   tag h p, Decidable (TS (τ := τ) tag h p)]
+    [∀ {Γ τ} tag h e, Decidable (U (Γ := Γ) (τ := τ) tag h e)] :
+    ∀ {Γ τ} (e : Term sig pol m Γ τ), Decidable (AllGates W TS U e)
+  | _, _, .litInt _ | _, _, .litBool _ | _, _, .lit _ | _, _, .var _ | _, _, .nil => isTrue True.intro
+  | _, _, .prim1 _ e | _, _, .pred1 _ e | _, _, .fst e | _, _, .snd e
+  | _, _, .inl e | _, _, .inr e | _, _, .lam e => AllGates.decidable e
+  | _, _, .prim2 _ e₁ e₂ | _, _, .pred2 _ e₁ e₂ | _, _, .addInt e₁ e₂ | _, _, .eqInt e₁ e₂
+  | _, _, .ltInt e₁ e₂ | _, _, .pair e₁ e₂ | _, _, .cons e₁ e₂ | _, _, .app e₁ e₂ =>
+      @instDecidableAnd _ _ (AllGates.decidable e₁) (AllGates.decidable e₂)
+  | _, _, .caseSum e₁ e₂ e₃ | _, _, .foldr e₁ e₂ e₃ | _, _, .ite e₁ e₂ e₃ =>
+      @instDecidableAnd _ _ (AllGates.decidable e₁)
+        (@instDecidableAnd _ _ (AllGates.decidable e₂) (AllGates.decidable e₃))
+  | _, _, .wrap _ _ e =>
+      @instDecidableAnd _ _ (AllGates.decidable e) inferInstance
+  | _, _, .trySeal _ _ p e =>
+      @instDecidableAnd _ _ (AllGates.decidable p)
+        (@instDecidableAnd _ _ (AllGates.decidable e) inferInstance)
+  | _, _, .unwrap _ _ e =>
+      @instDecidableAnd _ _ (AllGates.decidable e) inferInstance
+
+instance {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {W  : ∀ {Γ τ} (tag : Tag), pol.canIntro tag m = true → Term sig pol m Γ τ → Prop}
+    {TS : ∀ {τ}   (tag : Tag), pol.canIntro tag m = true → Term sig pol m [τ] .bool → Prop}
+    {U  : ∀ {Γ τ} (tag : Tag), pol.canElim  tag m = true → Term sig pol m Γ (.box tag τ) → Prop}
+    [∀ {Γ τ} tag h e, Decidable (W (Γ := Γ) (τ := τ) tag h e)]
+    [∀ {τ}   tag h p, Decidable (TS (τ := τ) tag h p)]
+    [∀ {Γ τ} tag h e, Decidable (U (Γ := Γ) (τ := τ) tag h e)]
+    {Γ τ} (e : Term sig pol m Γ τ) : Decidable (AllGates W TS U e) :=
+  AllGates.decidable e
+
 /-! ## 4. Binary Logical Relation & Fundamental Theorem -/
 
 abbrev BoxRel {sig : PrimSig} (ρ₁ ρ₂ : String → Type) :=
