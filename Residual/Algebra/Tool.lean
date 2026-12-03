@@ -4,7 +4,8 @@ import Residual.Algebra.Cert
   Residual/Algebra/Tool.lean
   =============================
   Three-way verification `Verdict` (`exact | approx | refuted`), `Tool` composition
-  with CEGAR rollback, and cost-monotone `Localizer` combinators (`comp`, `bestOf`).
+  with approximate rollback (`SAVEPOINT` semantics), and cost-monotone `Localizer`
+  combinators (`comp`, `bestOf`).
 
   Layer: `Algebra` (imports only `Residual.Algebra.Cert`).
 -/
@@ -169,7 +170,7 @@ def Tool.id {α : Type} (holds : α → Prop) : Tool holds where
 /-- Sequential composition of tools:
     - Through `.exact Δ`: forwards `T₂`'s verdict directly (including `.refuted`).
     - Through `.approx Δ`: weakens residuals to `.approx`, and rolls a downstream `.refuted`
-      back to `.exact [a]` (CEGAR). -/
+      back to `.exact [a]` (`SAVEPOINT` rollback). -/
 def Tool.comp {α : Type} {holds : α → Prop} (T₁ T₂ : Tool holds) : Tool holds where
   run a :=
     match T₁.run a with

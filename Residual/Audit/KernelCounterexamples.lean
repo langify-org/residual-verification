@@ -15,7 +15,7 @@ import Residual.Bridge.EffectBridge
 
   | Target Theorem | Dropped / Violated Hypothesis | Counterexample Theorem |
   |---|---|---|
-  | `hasRefTy_meet` | Flat collapse ignoring `SS.meet` on `shape` | `flat_collapse_erases_shape_unsound` |
+  | `hasRefTy_meet` | `flatCollapseMeet` dropping `SS.meet` on `shape` | `flat_collapse_erases_shape_unsound` |
   | `positive_seal_integrity` | Drop `hIntroOnlyOwner` (keep `OwnerGatesValid`) | `open_intro_allows_forgery` |
   | `positive_seal_integrity` | Drop `OwnerGatesValid` (keep `hIntroOnlyOwner`) | `unchecked_owner_gate_violates_seal` |
   | `secret_cannot_leak_to_int` | Drop `hElimOnlyRunner` (keep `m ≠ runner`) | `open_elim_leaks_secret` |
@@ -38,11 +38,21 @@ namespace Residual.Audit
 
 /-! ### 1. `RefTy`: Intersection Soundness -/
 
-/-- Collapsing `(num, [range]) ⊓ (other, [])` to `(num, [range])` violates intersection soundness. -/
+/-- Buggy "flat collapse" intersection operator that keeps `τ₁.shape` instead of taking
+    `SS.meet τ₁.shape τ₂.shape`. -/
+def flatCollapseMeet {S R : Type} (τ₁ τ₂ : RefTy S R) : RefTy S R where
+  shape := τ₁.shape
+  refs  := τ₁.refs ++ τ₂.refs
+
+/-- `flatCollapseMeet` accepts `v` even when `¬ HasRefTy SS RS v τ₂`, violating intersection
+    soundness, whereas `RefTy.meet` rejects `v`. -/
 theorem flat_collapse_erases_shape_unsound :
     ∃ (V S R : Type) (SS : ShapeSystem V S) (RS : RefSystem V R)
       (v : V) (τ₁ τ₂ : RefTy S R),
-      HasRefTy SS RS v τ₁ ∧ ¬ HasRefTy SS RS v τ₂ ∧ ¬ HasRefTy SS RS v (τ₁.meet SS τ₂) := by
+      HasRefTy SS RS v τ₁ ∧
+      ¬ HasRefTy SS RS v τ₂ ∧
+      HasRefTy SS RS v (flatCollapseMeet τ₁ τ₂) ∧
+      ¬ HasRefTy SS RS v (τ₁.meet SS τ₂) := by
   let SS : ShapeSystem Bool (Bool → Prop) :=
     { hasShape := fun v s => s v
       meet := fun s₁ s₂ v => s₁ v ∧ s₂ v
@@ -50,7 +60,8 @@ theorem flat_collapse_erases_shape_unsound :
   let RS : RefSystem Bool Unit := { satisfies := fun _ _ => True }
   let τ₁ : RefTy (Bool → Prop) Unit := ⟨fun b => b = true, [()]⟩
   let τ₂ : RefTy (Bool → Prop) Unit := ⟨fun b => b = false, []⟩
-  refine ⟨Bool, Bool → Prop, Unit, SS, RS, true, τ₁, τ₂, ⟨rfl, fun _ _ => trivial⟩, ?_, ?_⟩
+  refine ⟨Bool, Bool → Prop, Unit, SS, RS, true, τ₁, τ₂,
+          ⟨rfl, fun _ _ => trivial⟩, ?_, ⟨rfl, fun _ _ => trivial⟩, ?_⟩
   · rintro ⟨h, _⟩; cases h
   · rintro ⟨⟨_, h2⟩, _⟩; cases h2
 

@@ -12,7 +12,7 @@ import Residual.Kernel.Affine
     3. `modular_dag_linking_and_zero_non_owner_obls` (Positive Seal over 3-module `ModuleDAG`)
     4. `dag_linked_noninterference_below_runner` (multi-module Negative Seal over `evalDAG`)
     5. `dag_bisealed_ledger_refactor_zero_client_obls` (Bi-Sealed ADT swap across `ModuleDAG`)
-    6. `dead_code_cegar_rollback` (`.approx` rollback on unreachable `wrap(-1)`)
+    6. `dead_code_approx_rollback` & `branch_guarded_wrap_leaves_residual_gate` (`.approx` rollback & path-insensitivity)
     7. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
     8. `capability_observer_checkout_and_dedup` (observer + dynamic `EffectBridge` + `dedup` on `declaredExts`)
     9. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
@@ -180,7 +180,7 @@ def realSealPipeline :
   (sealLocalizer (pol := appPol) (ρ := effEnv) (B := "Positive") (owner := "auth") (P := posPred)
     appPol_pos_only_auth).comp gatePosChecker
 
-/-! ## 2. Guarded Smart Constructor (`trySeal`), `EnvBoxValid` `addPos`, & Dead-Code CEGAR -/
+/-! ## 2. Guarded Smart Constructor (`trySeal`), `EnvBoxValid` `addPos`, & `.approx` Rollback -/
 
 /-- Guarded smart constructor in `"auth"` applying `trySeal "Positive" (0 < x)` to any input `n`,
     falling back to `wrap 1` when `n ≤ 0`. -/
@@ -223,16 +223,39 @@ theorem envBoxValid_addPos_preserves_seal :
   change b + a > 0
   omega
 
-/-- Dead-code `wrap(-1)` inside `"auth"` triggers automatic CEGAR rollback through `.approx`. -/
+/-- Dead-code `wrap(-1)` inside `"auth"` triggers automatic rollback through `.approx` when
+    `gatePosChecker` refutes the closed `wrapSite (-1)` obligation. -/
 def deadCodeWrapAuth : Term appPol "auth" [] (.box "Positive" .int) :=
   .ite (.eqInt (.litInt 1) (.litInt 2))
     (.wrap "Positive" rfl (.litInt (-1)))
     (.wrap "Positive" rfl (.litInt 42))
 
-theorem dead_code_cegar_rollback :
+theorem dead_code_approx_rollback :
     realSealPipeline.run (.wholeTerm deadCodeWrapAuth) = .exact [.wholeTerm deadCodeWrapAuth] ∧
     denote (ρ := effEnv) (τ := .box "Positive" .int) deadCodeWrapAuth () = 42 :=
   ⟨rfl, rfl⟩
+
+/-- Branch-guarded `wrap` (`λx. if 0 < x then wrap x else wrap 1`) illustrates why `wrap` gates
+    are path-insensitive: `realSealPipeline` discharges `wrap 1` and leaves the open gate
+    `wrapSite x` (`∀ x, x > 0`, which is unprovable) as a residual obligation rather than
+    falsely refuting the program; `trySeal` (`guardedSmartMint`) discharges all inputs to `[]`. -/
+def branchGuardedWrap (n : Int) : Term appPol "auth" [] (.box "Positive" .int) :=
+  .app (.lam
+    (.ite (.ltInt (.litInt 0) (.var .here))
+      (.wrap "Positive" rfl (.var .here))
+      (.wrap "Positive" rfl (.litInt 1))))
+    (.litInt n)
+
+theorem branch_guarded_wrap_leaves_residual_gate (n : Int) :
+    let openGate : OwnerGate appPol "auth" := .wrapSite (Γ := [.int]) (.var .here)
+    realSealPipeline.run (.wholeTerm (branchGuardedWrap n)) = .approx [.ownerGate openGate] ∧
+    ¬ openGate.holds (ρ := effEnv) "Positive" posPred ∧
+    denote (ρ := effEnv) (τ := .box "Positive" .int) (branchGuardedWrap (-5)) () = 1 := by
+  intro openGate
+  refine ⟨rfl, ?_, rfl⟩
+  intro h
+  have h0 : (0 : Int) > 0 := h (0, ()) ⟨rfl, trivial⟩
+  omega
 
 /-! ## 3. Multi-Module `ModuleDAG` Scenarios (Positive Seal, Negative Seal, Bi-Sealed Refactor) -/
 

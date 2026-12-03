@@ -30,7 +30,7 @@ theorem naive_decidable_drop_unsound :
     T.sound_residual (hdrop _) (fun _ h => by cases h)
   cases htrue ⟨0, by decide⟩
 
-/-! ### Over-Approximation False Alarm vs. CEGAR Rollback -/
+/-! ### Over-Approximation False Alarm vs. `.approx` Rollback -/
 
 inductive ArithDemo where
   | xMinusXNonNeg
@@ -85,7 +85,7 @@ theorem untruthful_extractor_breaks_goal :
   ⟨fun _ => (), fun i _ => i = true, fun i => i = true, true, false,
    rfl, fun _ h => h, rfl, by decide⟩
 
-/-! ### Nested `.approx` CEGAR `SAVEPOINT` Non-Associativity -/
+/-! ### Nested `.approx` `SAVEPOINT` Non-Associativity -/
 
 inductive SavepointObl | A | B | C deriving DecidableEq
 

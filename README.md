@@ -89,7 +89,7 @@ Residual/
 ### Current Limitations
 
 - **Visible carrier in `.box tag τ`:** `.box tag τ` seals invariants and encodings over a visible carrier `τ` (`bisealed_adt_representation_independence`, `dag_bisealed_refactor_cert`). Hiding distinct carrier types (`Int × Int` vs. `Int`) across `BoundaryMod` interfaces requires abstract/existential module type signatures (`free_theorem_abstract_rep_independence` models cross-carrier independence via `.tvar` parametricity).
-- **Path-insensitive `wrap` gates:** `OwnerGatesValid` provides `EnvBoxValid` to `wrap` sites (supporting compositional operators such as `Pos + Pos → Pos`), but does not thread path conditions from enclosing `ite` or `caseSum` branches. Branch-guarded smart constructors must either use `trySeal` or rely on `.approx` rollback to defer to a path-sensitive downstream verifier.
+- **Path-insensitive `wrap` gates:** `OwnerGatesValid` provides `EnvBoxValid` to `wrap` sites (supporting compositional operators such as `Pos + Pos → Pos`), but does not thread path conditions from enclosing `ite` or `caseSum` branches. Consequently, an `ite`-guarded `wrap x` leaves an unprovable open gate (`∀ x, P x`) in the residual checklist (`branch_guarded_wrap_leaves_residual_gate`), or rolls back to `.exact [wholeTerm]` when a downstream refuter rejects an unreachable closed gate (`dead_code_approx_rollback`). Branch-guarded smart constructors should therefore use `trySeal` (`trySeal_smart_constructor_discharged`).
 
 ---
 
