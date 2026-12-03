@@ -47,8 +47,8 @@ theorem unguarded_capability_breaks_external_containment :
     let allowedPool : List String := ["db.save"]
     let extValid : String → Prop := fun s => s = "db.save"
     let rawCap : Int → Effect.Eff String String := fun _ => .ext "rm_rf"
-    let γ : SemEnv ρ [.arr .int (.tvar "Eff")] := (rawCap, ())
-    let build : Term pol "app" [.arr .int (.tvar "Eff")] (.tvar "Eff") :=
+    let γ : SemEnv (sig := PrimSig.empty) ρ [.arr .int (.tvar "Eff")] := (rawCap, ())
+    let build : Term PrimSig.empty pol "app" [.arr .int (.tvar "Eff")] (.tvar "Eff") :=
       .app (.var .here) (.litInt 0)
     AllHold extValid allowedPool ∧
     ¬ CapEnvPreserves (fun _ => Int)
@@ -73,9 +73,9 @@ theorem eff_typed_output_breaks_capability_noninterference :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => false, canElim := fun _ _ => false }
     let ρ := effTypeEnv String String (fun _ => Int)
     let R : Effect.Eff String String → Effect.Eff String String → Prop := fun _ _ => True
-    let γ₁ : SemEnv ρ [.tvar "Eff"] := ((Effect.Eff.ext "db.save" : Effect.Eff String String), ())
-    let γ₂ : SemEnv ρ [.tvar "Eff"] := ((Effect.Eff.ext "audit.log" : Effect.Eff String String), ())
-    let build : Term pol "app" [.tvar "Eff"] (.tvar "Eff") := .var .here
+    let γ₁ : SemEnv (sig := PrimSig.empty) ρ [.tvar "Eff"] := ((Effect.Eff.ext "db.save" : Effect.Eff String String), ())
+    let γ₂ : SemEnv (sig := PrimSig.empty) ρ [.tvar "Eff"] := ((Effect.Eff.ext "audit.log" : Effect.Eff String String), ())
+    let build : Term PrimSig.empty pol "app" [.tvar "Eff"] (.tvar "Eff") := .var .here
     RelEnv (effVarRel (fun _ => Int) R) (fun _ _ inner => inner) γ₁ γ₂ ∧
     denote (ρ := ρ) build γ₁ ≠ denote (ρ := ρ) build γ₂ := by
   intro pol ρ R γ₁ γ₂ build
@@ -91,21 +91,21 @@ private def secretPol : BoundaryPolicy :=
 private theorem secretPol_only_runner (m : Mod) (h : secretPol.canElim "Secret" m = true) :
     m = "runner" := by simpa [secretPol] using h
 
-private abbrev SecretIntTy : RTy := .box "Secret" .int
+private abbrev SecretIntTy : RTy PrimSig.empty := .box "Secret" .int
 
-private theorem evalDAG_export_unique {pol : BoundaryPolicy} {ρ : String → Type} {n : Nat}
-    {g : ModuleDAG n (BoundaryMod pol)} {i : Fin n} {τ : RTy} {v w : SemTy ρ τ}
+private theorem evalDAG_export_unique {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type} {n : Nat}
+    {g : ModuleDAG n (BoundaryMod sig pol)} {i : Fin n} {τ : RTy sig} {v w : SemTy ρ τ}
     (hv : evalDAG (ρ := ρ) g i = some ⟨τ, v⟩) (hw : evalDAG (ρ := ρ) g i = some ⟨τ, w⟩) :
     v = w :=
   eq_of_heq (Sigma.mk.inj (Option.some.inj (hv.symm.trans hw))).2
 
-private def modEcho : BoundaryMod secretPol where
+private def modEcho : BoundaryMod PrimSig.empty secretPol where
   modName := "app"
   impTys  := []
   expTy   := .arr SecretIntTy SecretIntTy
   body    := .lam (.var .here)
 
-private def echoDAG : ModuleDAG 1 (BoundaryMod secretPol) where
+private def echoDAG : ModuleDAG 1 (BoundaryMod PrimSig.empty secretPol) where
   impl _ := modEcho
   deps _ := []
   acyclic _ _ hj := by cases hj
@@ -131,19 +131,19 @@ theorem dag_box_typed_output_breaks_noninterference :
   subst hf
   exact absurd (hconst 1 2) (by decide)
 
-private def modDeclassRunner : BoundaryMod secretPol where
+private def modDeclassRunner : BoundaryMod PrimSig.empty secretPol where
   modName := "runner"
   impTys  := []
   expTy   := .arr SecretIntTy .int
   body    := .lam (.unwrap "Secret" rfl (.var .here))
 
-private def modReexport : BoundaryMod secretPol where
+private def modReexport : BoundaryMod PrimSig.empty secretPol where
   modName := "app"
   impTys  := [modDeclassRunner.expTy]
   expTy   := .arr SecretIntTy .int
   body    := .var .here
 
-private def runnerBelowDAG : ModuleDAG 2 (BoundaryMod secretPol) where
+private def runnerBelowDAG : ModuleDAG 2 (BoundaryMod PrimSig.empty secretPol) where
   impl
     | ⟨0, _⟩ => modDeclassRunner
     | ⟨1, _⟩ => modReexport
@@ -161,7 +161,7 @@ private def runnerBelowDAG : ModuleDAG 2 (BoundaryMod secretPol) where
 theorem dag_runner_dependency_breaks_noninterference :
     (∀ mod, secretPol.canElim "Secret" mod = true → mod = "runner") ∧
     (runnerBelowDAG.impl ⟨1, by decide⟩).modName ≠ "runner" ∧
-    RTy.firstOrderNoBox .int = true ∧
+    RTy.firstOrderNoBox (sig := PrimSig.empty) .int = true ∧
     dagSig runnerBelowDAG ⟨1, by decide⟩ = some (.arr SecretIntTy .int) ∧
     ¬ ∃ (f : SemTy (fun _ => Int) SecretIntTy → Int),
         evalDAG (ρ := fun _ => Int) runnerBelowDAG ⟨1, by decide⟩ =
@@ -202,26 +202,29 @@ theorem capEnv_rejects_out_of_pool_second_order_observer :
       fun p => ∀ name ∈ Effect.declaredExts p, name ∈ ["db.save"]
     let g : (Effect.Eff String String → Effect.Eff String String) → Int :=
       fun f => extLen (f (.ext "rm_rf"))
-    let γ₀ : SemEnv (effTypeEnv String String (fun _ => Int)) [.tvar "Eff"] :=
+    let γ₀ : SemEnv (sig := PrimSig.empty) (effTypeEnv String String (fun _ => Int)) [.tvar "Eff"] :=
       ((Effect.Eff.ext "db.save" : Effect.Eff String String), ())
-    let γ : SemEnv (effTypeEnv String String (fun _ => Int))
+    let γ : SemEnv (sig := PrimSig.empty) (effTypeEnv String String (fun _ => Int))
         [.arr (.arr (.tvar "Eff") (.tvar "Eff")) .int, .tvar "Eff"] :=
       (g, γ₀)
     CapEnvPreserves (fun _ => Int) P γ₀ ∧
-    ¬ Rel (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
+    ¬ Rel (sig := PrimSig.empty)
+        (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
         (fun _ _ inner => inner) (.arr (.arr (.tvar "Eff") (.tvar "Eff")) .int) g g ∧
     ¬ CapEnvPreserves (fun _ => Int) P γ := by
   intro P g γ₀ γ
   have hCapTail : CapEnvPreserves (fun _ => Int) P γ₀ :=
     ⟨(effVarRel_eff (fun _ => Int) (fun a b => a = b ∧ P a) _ _).mpr ⟨rfl, fun _ h => h⟩, trivial⟩
   have hNotRel :
-      ¬ Rel (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
+      ¬ Rel (sig := PrimSig.empty)
+          (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
           (fun _ _ inner => inner) (.arr (.arr (.tvar "Eff") (.tvar "Eff")) .int) g g := by
     intro hg
     let f₁ : Effect.Eff String String → Effect.Eff String String := fun p => p
     let f₂ : Effect.Eff String String → Effect.Eff String String := fun p =>
       if "rm_rf" ∈ Effect.declaredExts p then .seq p p else p
-    have hf : Rel (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
+    have hf : Rel (sig := PrimSig.empty)
+        (effVarRel (Ext := String) (Res := String) (fun _ => Int) (fun a b => a = b ∧ P a))
         (fun _ _ inner => inner) (.arr (.tvar "Eff") (.tvar "Eff")) f₁ f₂ := by
       intro a b hab
       have h := (effVarRel_eff (fun _ => Int) (fun a b => a = b ∧ P a) a b).mp hab

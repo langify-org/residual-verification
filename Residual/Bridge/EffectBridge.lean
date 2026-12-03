@@ -62,22 +62,22 @@ theorem effVarRel_eff {Ext Res : Type} (fallback : String → Type)
 /-- Diagonal capability-environment invariant: `"Eff"` capabilities and combinators in `γ`
     preserve `P`, while any first-order `"Eff"` observer (`Eff → σ` for concrete observable `σ`,
     see `capEnv_accepts_first_order_observer`) is automatically accepted via `a = b`. -/
-abbrev CapEnvPreserves {Ext Res : Type} (fallback : String → Type)
-    (P : Effect.Eff Ext Res → Prop) {Γ : List RTy}
+abbrev CapEnvPreserves {sig : PrimSig} {Ext Res : Type} (fallback : String → Type)
+    (P : Effect.Eff Ext Res → Prop) {Γ : List (RTy sig)}
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ) : Prop :=
   RelEnv (effVarRel fallback (fun a b => a = b ∧ P a)) (fun _ _ inner => inner) γ γ
 
 /-- Parametric capability preservation: for any `pol`, `m`, and environment `γ` satisfying
     `CapEnvPreserves fallback P γ`, any workflow assembled by `build` satisfies `P`. -/
 theorem parametric_capability_preservation
-    {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    {sig : PrimSig} {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List (RTy sig)}
     (fallback : String → Type)
     (P : Effect.Eff Ext Res → Prop)
-    (build : Term pol m Γ (.tvar "Eff"))
+    (build : Term sig pol m Γ (.tvar "Eff"))
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
     (hCap : CapEnvPreserves fallback P γ) :
     P (denote (ρ := effTypeEnv Ext Res fallback) build γ) := by
-  let Rbox : BoxRel (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
+  let Rbox : BoxRel (sig := sig) (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
     fun _ _ inner => inner
   have hResp : RespectsRel (effVarRel fallback (fun a b => a = b ∧ P a)) Rbox build :=
     AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
@@ -91,12 +91,12 @@ theorem parametric_capability_preservation
     verifying `extValid` on `allowedPool` guarantees that every runtime `.ext` event
     emitted when executing `denote build γ` satisfies `extValid`. -/
 theorem parametric_capability_external_cert
-    {Ext Res : Type}
-    {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    {sig : PrimSig} {Ext Res : Type}
+    {pol : BoundaryPolicy} {m : Mod} {Γ : List (RTy sig)}
     (fallback : String → Type)
     (allowedPool : List Ext)
     (extValid : Ext → Prop)
-    (build : Term pol m Γ (.tvar "Eff"))
+    (build : Term sig pol m Γ (.tvar "Eff"))
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
     (hCap : CapEnvPreserves fallback
       (fun p => ∀ name ∈ Effect.declaredExts p, name ∈ allowedPool) γ) :
@@ -115,18 +115,19 @@ theorem parametric_capability_external_cert
 /-! ## 3. Explicit Capability-Swap Non-Interference on Concrete Outputs -/
 
 /-- Concrete first-order types containing no `.tvar`, `.arr`, or `.box`. -/
-def RTy.concreteObservable : RTy → Bool
-  | .int | .bool => true
+def RTy.concreteObservable {sig : PrimSig} : RTy sig → Bool
+  | .int | .bool | .base _ => true
   | .pair a b | .sum a b => a.concreteObservable && b.concreteObservable
   | .list a => a.concreteObservable
   | .tvar _ | .arr _ _ | .box _ _ => false
 
-private theorem rel_eq_of_concreteObservable {ρ : String → Type}
-    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel ρ ρ} :
-    ∀ {τ : RTy}, τ.concreteObservable = true →
+private theorem rel_eq_of_concreteObservable {sig : PrimSig} {ρ : String → Type}
+    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel (sig := sig) ρ ρ} :
+    ∀ {τ : RTy sig}, τ.concreteObservable = true →
       ∀ {v₁ v₂ : SemTy ρ τ}, Rel Rvar Rbox τ v₁ v₂ → v₁ = v₂
   | .int,      _,   _,  _,  h => h
   | .bool,     _,   _,  _,  h => h
+  | .base _,   _,   _,  _,  h => h
   | .pair _ _, hco, _,  _,  h => by
       simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
       exact Prod.ext (rel_eq_of_concreteObservable hco.1 h.1)
@@ -147,11 +148,12 @@ private theorem rel_eq_of_concreteObservable {ρ : String → Type}
   | .arr _ _,  hco, _,  _,  _ => by cases hco
   | .box _ _,  hco, _,  _,  _ => by cases hco
 
-private theorem rel_refl_of_concreteObservable {ρ : String → Type}
-    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel ρ ρ} :
-    ∀ {τ : RTy}, τ.concreteObservable = true → ∀ (v : SemTy ρ τ), Rel Rvar Rbox τ v v
+private theorem rel_refl_of_concreteObservable {sig : PrimSig} {ρ : String → Type}
+    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel (sig := sig) ρ ρ} :
+    ∀ {τ : RTy sig}, τ.concreteObservable = true → ∀ (v : SemTy ρ τ), Rel Rvar Rbox τ v v
   | .int,      _,   _  => rfl
   | .bool,     _,   _  => rfl
+  | .base _,   _,   _  => rfl
   | .pair _ _, hco, v  => by
       simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
       exact ⟨rel_refl_of_concreteObservable hco.1 v.1, rel_refl_of_concreteObservable hco.2 v.2⟩
@@ -174,9 +176,9 @@ private theorem rel_refl_of_concreteObservable {ρ : String → Type}
 /-- Every first-order observer `Eff → σ` (`σ.concreteObservable = true`) is automatically
     accepted by the diagonal `CapEnvPreserves` relation for arbitrary `P`. -/
 theorem capEnv_accepts_first_order_observer
-    {Ext Res : Type} (fallback : String → Type)
+    {sig : PrimSig} {Ext Res : Type} (fallback : String → Type)
     (P : Effect.Eff Ext Res → Prop)
-    {σ : RTy} (hσ : σ.concreteObservable = true)
+    {σ : RTy sig} (hσ : σ.concreteObservable = true)
     (obs : Effect.Eff Ext Res → SemTy (effTypeEnv Ext Res fallback) σ) :
     Rel (effVarRel fallback (fun a b => a = b ∧ P a)) (fun _ _ inner => inner)
       (.arr (.tvar "Eff") σ) obs obs := by
@@ -191,16 +193,16 @@ theorem capEnv_accepts_first_order_observer
     no `"Eff"` observer is in `Γ`, or preserving any observer `d : Eff → Int` via
     `R p₁ p₂ → d p₁ = d p₂`)—then any concrete observable output `σ` of `build` is unchanged. -/
 theorem parametric_capability_noninterference
-    {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List RTy}
+    {sig : PrimSig} {Ext Res : Type} {pol : BoundaryPolicy} {m : Mod} {Γ : List (RTy sig)}
     (fallback : String → Type)
     (R : Effect.Eff Ext Res → Effect.Eff Ext Res → Prop)
-    {σ : RTy} (hObs : σ.concreteObservable = true)
-    (build : Term pol m Γ σ)
+    {σ : RTy sig} (hObs : σ.concreteObservable = true)
+    (build : Term sig pol m Γ σ)
     (γ₁ γ₂ : SemEnv (effTypeEnv Ext Res fallback) Γ)
     (hEnv : RelEnv (effVarRel fallback R) (fun _ _ inner => inner) γ₁ γ₂) :
     denote (ρ := effTypeEnv Ext Res fallback) build γ₁ =
     denote (ρ := effTypeEnv Ext Res fallback) build γ₂ := by
-  let Rbox : BoxRel (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
+  let Rbox : BoxRel (sig := sig) (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
     fun _ _ inner => inner
   have hResp : RespectsRel (effVarRel fallback R) Rbox build :=
     AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)

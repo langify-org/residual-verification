@@ -16,6 +16,7 @@ import Residual.Kernel.Effect
   | `hasRefTy_meet` | `flatCollapseMeet` dropping `SS.meet` on `shape` | `flat_collapse_erases_shape_unsound` |
   | `positive_seal_integrity` | Drop `hIntroOnlyOwner` (keep `OwnerGatesValid`) | `open_intro_allows_forgery` |
   | `positive_seal_integrity` | Drop `OwnerGatesValid` (keep `hIntroOnlyOwner`) | `unchecked_owner_gate_violates_seal` |
+  | `positive_seal_family_integrity` | Drop `hIntroOwner` on dependency tag `"Actor"` (keep `"Task"` owner & `OwnerGatesValidFamily`) | `multi_brand_unowned_dep_breaks_dependent_seal` |
   | `secret_cannot_leak_to_int` | Drop `hElimOnlyRunner` (keep `m ≠ runner`) | `open_elim_leaks_secret` |
   | `secret_cannot_leak_to_int` | Drop `m ≠ runner` (keep `hElimOnlyRunner`) | `runner_module_can_observe_secret` |
   | `declassification_noninterference` | Drop `hElimOnlyRunner` (keep `m ≠ runner`, `hDeclass`, `hPub`) | `declass_open_elim_breaks_noninterference` |
@@ -69,9 +70,9 @@ theorem flat_collapse_erases_shape_unsound :
 /-- Dropping `hIntroOnlyOwner` (while keeping `OwnerGatesValid`) lets `"attacker"` mint `-1`. -/
 theorem open_intro_allows_forgery :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ _ => true }
-    let P : ∀ τ, SemTy (fun _ => Int) τ → Prop :=
+    let P : ∀ τ : RTy PrimSig.empty, SemTy (fun _ => Int) τ → Prop :=
       fun τ v => match τ, v with | .int, n => n > 0 | _, _ => True
-    ∃ (e : Term pol "attacker" [] (.box "Positive" .int)),
+    ∃ (e : Term PrimSig.empty pol "attacker" [] (.box "Positive" .int)),
       OwnerGatesValid "Positive" "owner" P e ∧
       ¬ P .int (denote (ρ := fun _ => Int) (τ := .box "Positive" .int) e ()) := by
   refine ⟨.wrap "Positive" rfl (.litInt (-1)), ?_, ?_⟩
@@ -82,13 +83,44 @@ theorem open_intro_allows_forgery :
 /-- Dropping `OwnerGatesValid` (while keeping `hIntroOnlyOwner`) lets `"owner"` mint `-1`. -/
 theorem unchecked_owner_gate_violates_seal :
     let pol : BoundaryPolicy := { canIntro := fun _ m => m == "owner", canElim := fun _ _ => true }
-    let P : ∀ τ, SemTy (fun _ => Int) τ → Prop :=
+    let P : ∀ τ : RTy PrimSig.empty, SemTy (fun _ => Int) τ → Prop :=
       fun τ v => match τ, v with | .int, n => n > 0 | _, _ => True
     (∀ mod, pol.canIntro "Positive" mod = true → mod = "owner") ∧
-    ∃ (e : Term pol "owner" [] (.box "Positive" .int)),
+    ∃ (e : Term PrimSig.empty pol "owner" [] (.box "Positive" .int)),
       ¬ P .int (denote (ρ := fun _ => Int) (τ := .box "Positive" .int) e ()) := by
   refine ⟨fun mod h => by simpa using h, .wrap "Positive" rfl (.litInt (-1)), ?_⟩
   show ¬ ((-1 : Int) > 0); omega
+
+/-- Dropping `hIntroOwner` on a dependency tag `"Actor"` (while keeping `hIntroOwner` on `"Task"`
+    and valid `OwnerGatesValidFamily` on `"task"`'s dependent `wrap` gate) lets `"task"` mint
+    an invalid `"Task"` from a forged `"Actor"` (`-1`), violating `positive_seal_family_integrity`. -/
+theorem multi_brand_unowned_dep_breaks_dependent_seal :
+    let pol : BoundaryPolicy :=
+      { canIntro := fun tag m => if tag == "Task" then m == "task" else true
+        canElim  := fun _ _ => true }
+    let ownerOf : Tag → Option Mod :=
+      fun tag => if tag == "Actor" then some "auth"
+                 else if tag == "Task" then some "task"
+                 else none
+    let Ps : Tag → ∀ τ : RTy PrimSig.empty, SemTy (fun _ => Int) τ → Prop :=
+      fun _ τ v => match τ, v with | .int, n => n > 0 | _, _ => True
+    (∀ mod, pol.canIntro "Task" mod = true → mod = "task") ∧
+    ∃ (e : Term PrimSig.empty pol "task" [] (.box "Task" .int)),
+      OwnerGatesValidFamily (ρ := fun _ => Int) ownerOf Ps e ∧
+      ¬ Ps "Task" .int (denote (ρ := fun _ => Int) (τ := .box "Task" .int) e ()) := by
+  intro pol ownerOf Ps
+  let forged : Term PrimSig.empty pol "task" [] (.box "Actor" .int) :=
+    .wrap "Actor" (by decide) (.litInt (-1))
+  let body : Term PrimSig.empty pol "task" [] (.box "Task" .int) :=
+    .app (.lam (.wrap "Task" (by decide) (.unwrap "Actor" rfl (.var .here)))) forged
+  refine ⟨fun mod h => by simpa [pol] using h, body, ?_, ?_⟩
+  · dsimp [body, forged, OwnerGatesValidFamily, AllGates]
+    refine ⟨⟨⟨trivial, trivial⟩, ?_⟩, trivial, ?_⟩
+    · intro _ γ hγ
+      rcases γ with ⟨(n : Int), ⟨⟩⟩
+      simpa [trackedPreds, ownerOf, Ps, denote, lookup] using hγ.1.2.1
+    · intro hbad; simp [ownerOf] at hbad
+  · show ¬ ((-1 : Int) > 0); omega
 
 /-! ### 3. `Boundary`: Negative Seal Hypotheses (`hElimOnlyRunner`, `m ≠ runner`) -/
 
@@ -97,7 +129,7 @@ theorem unchecked_owner_gate_violates_seal :
 theorem open_elim_leaks_secret :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ _ => true }
     ("app" : Mod) ≠ "runner" ∧
-    ∃ (f : Term pol "app" [] (.arr (.box "Secret" .int) .int)),
+    ∃ (f : Term PrimSig.empty pol "app" [] (.arr (.box "Secret" .int) .int)),
       denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 :=
   ⟨by decide, .lam (.unwrap "Secret" rfl (.var .here)), by decide⟩
 
@@ -106,7 +138,7 @@ theorem open_elim_leaks_secret :
 theorem runner_module_can_observe_secret :
     let pol : BoundaryPolicy := { canIntro := fun _ _ => true, canElim := fun _ m => m == "runner" }
     (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
-    ∃ (f : Term pol "runner" [] (.arr (.box "Secret" .int) .int)),
+    ∃ (f : Term PrimSig.empty pol "runner" [] (.arr (.box "Secret" .int) .int)),
       denote (ρ := fun _ => Int) f () 1 ≠ denote (ρ := fun _ => Int) f () 2 :=
   ⟨fun mod h => by simpa using h, .lam (.unwrap "Secret" rfl (.var .here)), by decide⟩
 
@@ -119,7 +151,7 @@ theorem declass_open_elim_breaks_noninterference :
     ("app" : Mod) ≠ "runner" ∧
     (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
     PublicEq 1 2 ∧
-    ∃ (client : Term pol "app" []
+    ∃ (client : Term PrimSig.empty pol "app" []
         (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
       denote (ρ := fun _ => Int) client () d 1 ≠
       denote (ρ := fun _ => Int) client () d 2 :=
@@ -135,7 +167,7 @@ theorem declass_runner_module_breaks_noninterference :
     (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
     (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
     PublicEq 1 2 ∧
-    ∃ (client : Term pol "runner" []
+    ∃ (client : Term PrimSig.empty pol "runner" []
         (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
       denote (ρ := fun _ => Int) client () d 1 ≠
       denote (ρ := fun _ => Int) client () d 2 :=
@@ -151,7 +183,7 @@ theorem declass_unfaithful_declassifier_breaks :
     (∀ mod, pol.canElim "Secret" mod = true → mod = "runner") ∧
     ("app" : Mod) ≠ "runner" ∧
     PublicEq 1 2 ∧
-    ∃ (client : Term pol "app" []
+    ∃ (client : Term PrimSig.empty pol "app" []
         (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
       denote (ρ := fun _ => Int) client () d 1 ≠
       denote (ρ := fun _ => Int) client () d 2 :=
@@ -168,7 +200,7 @@ theorem declass_unrelated_secrets_break :
     ("app" : Mod) ≠ "runner" ∧
     (∀ x₁ x₂, PublicEq x₁ x₂ → d x₁ = d x₂) ∧
     ¬ PublicEq 1 2 ∧
-    ∃ (client : Term pol "app" []
+    ∃ (client : Term PrimSig.empty pol "app" []
         (.arr (.arr (.box "Secret" .int) .int) (.arr (.box "Secret" .int) .int))),
       denote (ρ := fun _ => Int) client () d 1 ≠
       denote (ρ := fun _ => Int) client () d 2 :=
@@ -178,7 +210,7 @@ theorem declass_unrelated_secrets_break :
 /-! ### 4. `Boundary`: Bi-Sealed ADT Hypotheses (`hIntro`, `hElim`, `m ≠ owner`) -/
 
 @[reducible] private def shiftedRel :
-    ∀ τ', SemTy (fun _ => Int) τ' → SemTy (fun _ => Int) τ' → Prop
+    ∀ τ' : RTy PrimSig.empty, SemTy (fun _ => Int) τ' → SemTy (fun _ => Int) τ' → Prop
   | .int, v₁, v₂ => v₁ = v₂ + 1000
   | _,    v₁, v₂ => v₁ = v₂
 
@@ -192,7 +224,7 @@ theorem bisealed_open_intro_breaks_rep_indep :
     ("app" : Mod) ≠ "owner" ∧
     (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
     shiftedRel .int 1000 0 ∧
-    ∃ (client : Term pol "app" []
+    ∃ (client : Term PrimSig.empty pol "app" []
         (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
       denote (ρ := fun _ => Int) client () op₁ 1000 ≠
       denote (ρ := fun _ => Int) client () op₂ 0 := by
@@ -213,7 +245,7 @@ theorem bisealed_open_elim_breaks_rep_indep :
     ("app" : Mod) ≠ "owner" ∧
     (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
     shiftedRel .int 1000 0 ∧
-    ∃ (client : Term pol "app" []
+    ∃ (client : Term PrimSig.empty pol "app" []
         (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
       denote (ρ := fun _ => Int) client () op₁ 1000 ≠
       denote (ρ := fun _ => Int) client () op₂ 0 := by
@@ -235,7 +267,7 @@ theorem bisealed_owner_module_breaks_rep_indep :
     (∀ mod, pol.canElim "Counter" mod = true → mod = "owner") ∧
     (∀ a₁ a₂, shiftedRel .int a₁ a₂ → op₁ a₁ = op₂ a₂) ∧
     shiftedRel .int 1000 0 ∧
-    ∃ (client : Term pol "owner" []
+    ∃ (client : Term PrimSig.empty pol "owner" []
         (.arr (.arr (.box "Counter" .int) .int) (.arr (.box "Counter" .int) .int))),
       denote (ρ := fun _ => Int) client () op₁ 1000 ≠
       denote (ρ := fun _ => Int) client () op₂ 0 := by
