@@ -9,11 +9,13 @@ import Residual.Kernel.Affine
   Concrete end-to-end verification scenarios exercising `Algebra`, `Kernel`, and `Bridge`:
     1. `trySeal_smart_constructor_discharged` (guarded smart constructor via `trySeal`)
     2. `envBoxValid_addPos_preserves_seal` (`Pos + Pos → Pos` inside `owner` via `EnvBoxValid`)
-    3. `modular_dag_linking_and_zero_non_owner_obls` (3-module `ModuleDAG` via `ModularBoundary`)
-    4. `dead_code_cegar_rollback` (`.approx` CEGAR rollback on unreachable `wrap(-1)`)
-    5. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
-    6. `checkout_two_stage_and_dedup` (`two_stage_effect_safety` with `m ≠ runner` alone)
-    7. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
+    3. `modular_dag_linking_and_zero_non_owner_obls` (Positive Seal over 3-module `ModuleDAG`)
+    4. `dag_linked_noninterference_below_runner` (multi-module Negative Seal over `evalDAG`)
+    5. `dag_bisealed_ledger_refactor_zero_client_obls` (Bi-Sealed ADT swap across `ModuleDAG`)
+    6. `dead_code_cegar_rollback` (`.approx` CEGAR rollback on unreachable `wrap(-1)`)
+    7. `real_order_fsm_proved_and_buggy_refuted` (`DecisiveTool.ofCheckAll`)
+    8. `checkout_two_stage_and_dedup` (`two_stage_effect_safety` with `m ≠ runner` alone)
+    9. `copy_capture_and_reuse_ok` & `safe_branching_typed` (`Affine`)
 
   Layer: `Audit` (concrete regression scenarios).
 -/
@@ -23,14 +25,30 @@ namespace Residual.Audit
 /-! ## 1. Policy, Environment & Gate Classifier (`gatePosChecker`) -/
 
 def appPol : BoundaryPolicy where
-  canIntro tag m := if tag == "Positive" then m == "auth" else true
-  canElim  tag m := if tag == "Effect"   then m == "runner" else true
+  canIntro tag m :=
+    if tag == "Positive" then m == "auth"
+    else if tag == "Balance" then m == "ledger"
+    else true
+  canElim tag m :=
+    if tag == "Effect" then m == "runner"
+    else if tag == "Secret" then m == "runner"
+    else if tag == "Balance" then m == "ledger"
+    else true
 
 theorem appPol_pos_only_auth (m : Mod) (h : appPol.canIntro "Positive" m = true) :
     m = "auth" := by simpa [appPol] using h
 
 theorem appPol_eff_only_runner (m : Mod) (h : appPol.canElim "Effect" m = true) :
     m = "runner" := by simpa [appPol] using h
+
+theorem appPol_secret_only_runner (m : Mod) (h : appPol.canElim "Secret" m = true) :
+    m = "runner" := by simpa [appPol] using h
+
+theorem appPol_bal_intro_only_ledger (m : Mod) (h : appPol.canIntro "Balance" m = true) :
+    m = "ledger" := by simpa [appPol] using h
+
+theorem appPol_bal_elim_only_ledger (m : Mod) (h : appPol.canElim "Balance" m = true) :
+    m = "ledger" := by simpa [appPol] using h
 
 abbrev effEnv : String → Type := effTypeEnv String String (fun _ => Int)
 
@@ -168,7 +186,7 @@ def realSealPipeline :
 
 /-! ## 2. Guarded Smart Constructor (`trySeal`), `EnvBoxValid` `addPos`, & Dead-Code CEGAR -/
 
-/-- Guarded smart constructor in `"auth"` applying `trySeal "Positive" (0 < x)` to ANY input `n`,
+/-- Guarded smart constructor in `"auth"` applying `trySeal "Positive" (0 < x)` to any input `n`,
     falling back to `wrap 1` when `n ≤ 0`. -/
 def guardedSmartMint (n : Int) : Term appPol "auth" [] (.box "Positive" .int) :=
   .app (.lam
@@ -177,7 +195,7 @@ def guardedSmartMint (n : Int) : Term appPol "auth" [] (.box "Positive" .int) :=
       (.wrap "Positive" rfl (.litInt 1))))
     (.litInt n)
 
-/-- `realSealPipeline` discharges `guardedSmartMint n` to `.approx []` for EVERY integer `n`! -/
+/-- `realSealPipeline` discharges `guardedSmartMint n` to `.approx []` for every integer `n`. -/
 theorem trySeal_smart_constructor_discharged (n : Int) :
     realSealPipeline.run (.wholeTerm (guardedSmartMint n)) = .approx [] ∧
     denote (ρ := effEnv) (τ := .box "Positive" .int) (guardedSmartMint (-99)) () = 1 ∧
@@ -188,7 +206,7 @@ theorem trySeal_smart_constructor_discharged (n : Int) :
   exact ⟨rfl, rfl, rfl, hcert.sound (fun _ h => by cases h)⟩
 
 /-- Zero-overhead invariant-preserving addition `Pos + Pos → Pos` inside `"auth"` using `wrap`:
-    its extracted `OwnerGate` obligation holds via `EnvBoxValid` (`a > 0 → b > 0 → a + b > 0`)! -/
+    its extracted `OwnerGate` obligation holds via `EnvBoxValid` (`a > 0 → b > 0 → a + b > 0`). -/
 def authAddPos : Term appPol "auth" []
     (.arr (.box "Positive" .int) (.arr (.box "Positive" .int) (.box "Positive" .int))) :=
   .lam (.lam
@@ -220,7 +238,9 @@ theorem dead_code_cegar_rollback :
     denote (ρ := effEnv) (τ := .box "Positive" .int) deadCodeWrapAuth () = 42 :=
   ⟨rfl, rfl⟩
 
-/-! ## 3. Multi-Module `ModuleDAG` Linking via `ModularBoundary` (`auth ← billing ← app`) -/
+/-! ## 3. Multi-Module `ModuleDAG` Scenarios (Positive Seal, Negative Seal, Bi-Sealed Refactor) -/
+
+/-! ### 3A. Positive Seal Separate Checking (`auth ← billing ← app`) -/
 
 def modAuth : BoundaryMod appPol where
   modName := "auth"
@@ -303,6 +323,191 @@ theorem modular_dag_linking_and_zero_non_owner_obls :
     · intro _ _; show (1 : Int) > 0; decide
   · exact envBoxValid_addPos_preserves_seal g hAdd
 
+/-! ### 3B. Multi-Module Negative Seal Non-Interference (`pricing ← handler ← runner`) -/
+
+def modPricing : BoundaryMod appPol where
+  modName := "pricing"
+  impTys  := []
+  expTy   := .arr .int .int
+  body    := .lam (.addInt (.var .here) (.litInt 50))
+
+/-- Open module importing `modPricing` and taking a concrete secret `.box "Secret" .int`. -/
+def modHandler : BoundaryMod appPol where
+  modName := "handler"
+  impTys  := [modPricing.expTy]
+  expTy   := .arr (.box "Secret" .int) .int
+  body    := .lam (.app (.var (.there .here)) (.litInt 7))
+
+def modTopRunner : BoundaryMod appPol where
+  modName := "runner"
+  impTys  := [modHandler.expTy]
+  expTy   := .int
+  body    := .litInt 0
+
+def runnerTopDAG : ModuleDAG 3 (BoundaryMod appPol) where
+  impl
+    | ⟨0, _⟩ => modPricing
+    | ⟨1, _⟩ => modHandler
+    | ⟨2, _⟩ => modTopRunner
+  deps
+    | ⟨0, _⟩ => []
+    | ⟨1, _⟩ => [⟨0, by decide⟩]
+    | ⟨2, _⟩ => [⟨1, by decide⟩]
+  acyclic i j hj := by
+    match i with
+    | ⟨0, _⟩ => cases hj
+    | ⟨1, _⟩ => simp at hj; subst hj; exact Nat.zero_lt_one
+    | ⟨2, _⟩ => simp at hj; subst hj; exact Nat.lt_succ_self 1
+
+/-- Multi-module non-interference via `dag_top_runner_noninterference`: `modHandler` (node 1)
+    links against `modPricing` (node 0) through `evalDAG`, and since `"runner"` appears only at
+    the top node `2`, the linked export cannot observe a concrete `.box "Secret" .int` payload. -/
+theorem dag_linked_noninterference_below_runner
+    (s₁ s₂ : Int) :
+    ∃ (f : SemTy effEnv (.box "Secret" .int) → Int),
+      evalDAG (ρ := effEnv) runnerTopDAG ⟨1, by decide⟩ =
+        some ⟨.arr (.box "Secret" .int) .int, f⟩ ∧
+      f s₁ = f s₂ := by
+  have hRunnerTop : ∀ (j : Fin 3), j.val < 3 - 1 → (runnerTopDAG.impl j).modName ≠ "runner" := by
+    intro j hj
+    match j with
+    | ⟨0, _⟩ => dsimp [runnerTopDAG, modPricing]; decide
+    | ⟨1, _⟩ => dsimp [runnerTopDAG, modHandler]; decide
+    | ⟨2, _⟩ => simp at hj
+  have hSig0 : dagSig runnerTopDAG ⟨0, by decide⟩ = some modPricing.expTy := by
+    rw [dagSig_eq]; rfl
+  have hSig1 : dagSig runnerTopDAG ⟨1, by decide⟩ =
+      some (.arr (.box "Secret" .int) .int) := by
+    rw [dagSig_eq]; change extractModSig modHandler [dagSig runnerTopDAG ⟨0, by decide⟩] = _
+    rw [hSig0]; rfl
+  rcases dag_top_runner_noninterference (ρ := effEnv) appPol_secret_only_runner runnerTopDAG
+           hRunnerTop ⟨1, by decide⟩ (by decide) rfl hSig1
+    with ⟨f, hev, hni⟩
+  exact ⟨f, hev, hni s₁ s₂⟩
+
+/-! ### 3C. Multi-Module Bi-Sealed ADT Refactoring (`ledger₁ ↔ ledger₂ ← cart ← report`) -/
+
+abbrev LedgerSig : RTy :=
+  .pair (.arr .int (.box "Balance" .int))
+    (.pair (.arr (.box "Balance" .int) (.arr (.box "Balance" .int) (.box "Balance" .int)))
+           (.arr (.box "Balance" .int) .int))
+
+/-- Implementation 1 of `"ledger"`: stores balances shifted by `+ 1000`. -/
+def modLedgerShifted : BoundaryMod appPol where
+  modName := "ledger"
+  impTys  := []
+  expTy   := LedgerSig
+  body :=
+    .pair (.lam (.wrap "Balance" rfl (.addInt (.var .here) (.litInt 1000))))
+      (.pair
+        (.lam (.lam
+          (.wrap "Balance" rfl
+            (.addInt
+              (.addInt (.unwrap "Balance" rfl (.var (.there .here)))
+                       (.unwrap "Balance" rfl (.var .here)))
+              (.litInt (-1000))))))
+        (.lam (.addInt (.unwrap "Balance" rfl (.var .here)) (.litInt (-1000)))))
+
+/-- Implementation 2 of `"ledger"`: stores balances directly without offset. -/
+def modLedgerDirect : BoundaryMod appPol where
+  modName := "ledger"
+  impTys  := []
+  expTy   := LedgerSig
+  body :=
+    .pair (.lam (.wrap "Balance" rfl (.var .here)))
+      (.pair
+        (.lam (.lam
+          (.wrap "Balance" rfl
+            (.addInt (.unwrap "Balance" rfl (.var (.there .here)))
+                     (.unwrap "Balance" rfl (.var .here))))))
+        (.lam (.unwrap "Balance" rfl (.var .here))))
+
+def modCart : BoundaryMod appPol where
+  modName := "cart"
+  impTys  := [LedgerSig]
+  expTy   := .pair (.box "Balance" .int) (.arr (.box "Balance" .int) .int)
+  body :=
+    let mk  : Term appPol "cart" [LedgerSig] (.arr .int (.box "Balance" .int)) :=
+      .fst (.var .here)
+    let add : Term appPol "cart" [LedgerSig]
+        (.arr (.box "Balance" .int) (.arr (.box "Balance" .int) (.box "Balance" .int))) :=
+      .fst (.snd (.var .here))
+    let rd  : Term appPol "cart" [LedgerSig] (.arr (.box "Balance" .int) .int) :=
+      .snd (.snd (.var .here))
+    .pair (.app (.app add (.app mk (.litInt 250))) (.app mk (.litInt 750))) rd
+
+def modReport : BoundaryMod appPol where
+  modName := "report"
+  impTys  := [modCart.expTy]
+  expTy   := .int
+  body    := .app (.snd (.var .here)) (.fst (.var .here))
+
+def ledgerDAG (ledgerImpl : BoundaryMod appPol) : ModuleDAG 3 (BoundaryMod appPol) where
+  impl
+    | ⟨0, _⟩ => ledgerImpl
+    | ⟨1, _⟩ => modCart
+    | ⟨2, _⟩ => modReport
+  deps
+    | ⟨0, _⟩ => []
+    | ⟨1, _⟩ => [⟨0, by decide⟩]
+    | ⟨2, _⟩ => [⟨1, by decide⟩]
+  acyclic i j hj := by
+    match i with
+    | ⟨0, _⟩ => cases hj
+    | ⟨1, _⟩ => simp at hj; subst hj; exact Nat.zero_lt_one
+    | ⟨2, _⟩ => simp at hj; subst hj; exact Nat.lt_succ_self 1
+
+@[reducible] def shiftedBalanceRel : ∀ τ, SemTy effEnv τ → SemTy effEnv τ → Prop
+  | .int, v₁, v₂ => v₁ = v₂ + 1000
+  | _,    v₁, v₂ => v₁ = v₂
+
+/-- Swapping `modLedgerShifted` for `modLedgerDirect` inside `ledgerDAG` leaves `ownerNodes`
+    as `[0]` (excluding `"cart"` and `"report"`), and discharging module `0`'s simulation via
+    `omega` guarantees identical linked root outputs `evalDAG g₁ 2 = evalDAG g₂ 2`. -/
+theorem dag_bisealed_ledger_refactor_zero_client_obls :
+    let g₁ := ledgerDAG modLedgerShifted
+    let g₂ := ledgerDAG modLedgerDirect
+    let root : Fin 3 := ⟨2, by decide⟩
+    ownerNodes "ledger" g₁ = [⟨0, by decide⟩] ∧
+    ∃ (v : Int),
+      evalDAG (ρ := effEnv) g₁ root = some ⟨.int, v⟩ ∧
+      evalDAG (ρ := effEnv) g₂ root = some ⟨.int, v⟩ := by
+  intro g₁ g₂ root
+  have hClients : ∀ k, Reachable g₁ root k →
+      (g₁.impl k).modName ≠ "ledger" → g₂.impl k = g₁.impl k := by
+    intro k _ hne
+    match k with
+    | ⟨0, _⟩ => exact absurd rfl hne
+    | ⟨1, _⟩ => rfl
+    | ⟨2, _⟩ => rfl
+  have hSig0 : dagSig g₁ ⟨0, by decide⟩ = some LedgerSig := by rw [dagSig_eq]; rfl
+  have hSig1 : dagSig g₁ ⟨1, by decide⟩ = some modCart.expTy := by
+    rw [dagSig_eq]; change extractModSig modCart [dagSig g₁ ⟨0, by decide⟩] = _
+    rw [hSig0]; rfl
+  have hSig2 : dagSig g₁ root = some .int := by
+    rw [dagSig_eq]; change extractModSig modReport [dagSig g₁ ⟨1, by decide⟩] = _
+    rw [hSig1]; rfl
+  have hCert := dag_bisealed_refactor_cert (ρ := effEnv) (T := "Balance")
+    appPol_bal_intro_only_ledger appPol_bal_elim_only_ledger shiftedBalanceRel
+    g₁ g₂ root (fun _ _ => rfl) hClients rfl hSig2
+  have hNodes : ownerNodes "ledger" g₁ = [⟨0, by decide⟩] := by decide
+  refine ⟨hNodes, hCert.sound ?_⟩
+  intro k hk
+  rw [hNodes, List.mem_singleton] at hk
+  subst hk
+  change ModStepRel _ _ modLedgerShifted modLedgerDirect
+  apply ModStepRel.of_sim
+  intro _ _ _
+  dsimp [modLedgerShifted, modLedgerDirect, Rel, denote, lookup]
+  refine ⟨?_, ?_, ?_⟩
+  · intro (n₁ : Int) (n₂ : Int) (hn : n₁ = n₂)
+    simp only [ADTBoxRel, eq_self, ↓reduceIte, shiftedBalanceRel, SemTy]; omega
+  · intro (x₁ : Int) (x₂ : Int) hx (y₁ : Int) (y₂ : Int) hy
+    simp only [ADTBoxRel, eq_self, ↓reduceIte, shiftedBalanceRel, SemTy] at hx hy ⊢; omega
+  · intro (x₁ : Int) (x₂ : Int) hx
+    simp only [ADTBoxRel, eq_self, ↓reduceIte, shiftedBalanceRel, SemTy] at hx
+    show x₁ + (-1000) = x₂; omega
+
 /-! ## 4. Executable Finite State Machine Verification (`DecisiveTool.ofCheckAll`) -/
 
 inductive OrderState where | openOrder | archived deriving DecidableEq
@@ -340,7 +545,7 @@ theorem real_order_fsm_proved_and_buggy_refuted :
   exact ⟨hCert.sound (fun _ h => by cases h), rfl,
          T.refuteExactCert (Cert.assumeExact (archivedNeverReopensCheck buggyStepOrder)) hRef⟩
 
-/-! ## 5. Two-Stage `Boundary × Effect` Checkout Scenario (`"app" ≠ "runner"` Alone!) -/
+/-! ## 5. Two-Stage `Boundary × Effect` Checkout Scenario (`"app" ≠ "runner"` Alone) -/
 
 def checkoutEffect : Effect.Eff String String :=
   .bracket "dbConn" (.par (.ext "db.save") (.par (.ext "stripe.charge") (.ext "db.save")))

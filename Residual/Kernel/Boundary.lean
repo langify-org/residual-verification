@@ -6,8 +6,8 @@
     1. Pair and list parametricity (`free_theorem_pair_identity`, `free_theorem_list_naturality`)
     2. Positive seal invariant preservation (`positive_seal_open`, `positive_seal_integrity`)
        covering both dynamic guarded `trySeal` and context-aware `wrap` (`EnvBoxValid`)
-    3. Negative seal non-interference and selective declassification (`m ≠ runner` suffices!)
-    4. Bi-sealed ADT representation independence (`m ≠ owner` suffices!)
+    3. Negative seal non-interference and selective declassification (`m ≠ runner` suffices)
+    4. Bi-sealed ADT representation independence (`m ≠ owner` suffices)
 
   Layer: `Kernel` (zero internal imports).
   Note: Cross-module linking is handled externally via `SemEnv` and `Bridge/ModularBoundary.lean`
@@ -424,9 +424,9 @@ private theorem envBoxValid_of_relEnv {ρ : String → Type} {B : Tag} {P : ∀ 
       ⟨⟨posRel_trans h.1 (posRel_symm h.1), he₁⟩, ⟨posRel_trans (posRel_symm h.1) h.1, he₂⟩⟩
 
 /-- Owner-local gate condition for Positive Seal `B`:
-    - Every `wrap B e'` inside `owner` may assume `EnvBoxValid B P γ` (input `Box B`s satisfy `P`)!
-    - Every `trySeal B p e'` inside `owner` need only satisfy `denote p (v, ()) = true → P v`!
-    - Non-owner modules (`m ≠ owner`) have ZERO gate obligations! -/
+    - Every `wrap B e'` inside `owner` may assume `EnvBoxValid B P γ` (input `Box B`s satisfy `P`).
+    - Every `trySeal B p e'` inside `owner` need only satisfy `denote p (v, ()) = true → P v`.
+    - Non-owner modules (`m ≠ owner`) have zero gate obligations. -/
 abbrev OwnerGatesValid {pol : BoundaryPolicy} {m : Mod} {ρ : String → Type}
     (B : Tag) (owner : Mod) (P : ∀ τ, SemTy ρ τ → Prop)
     {Γ τ} (e : Term pol m Γ τ) : Prop :=
@@ -473,10 +473,26 @@ theorem positive_seal_integrity
     P τ (denote (ρ := ρ) (τ := .box B τ) e ()) :=
   ((positive_seal_open hIntroOnlyOwner e hgate () trivial).2 rfl).1
 
-/-! ## 7. Negative Seal Non-Interference & Bi-Sealed ADTs (`m ≠ runner` / `m ≠ owner` Suffices!) -/
+/-! ## 7. Negative Seal Non-Interference & Bi-Sealed ADTs (`m ≠ runner` / `m ≠ owner`) -/
 
-/-- Negative Seal non-interference: ANY term `f : Box S τ → Int` in module `m ≠ runner`
-    is independent of the `Box S τ` payload — zero AST scan needed! -/
+abbrev NegBoxRel {ρ : String → Type} (S : Tag) : BoxRel ρ ρ :=
+  fun tag _ inner v₁ v₂ => tag = S ∨ inner v₁ v₂
+
+theorem respectsRel_neg_of_ne {pol : BoundaryPolicy} {m runner : Mod} {ρ : String → Type} {S : Tag}
+    (hElimOnlyRunner : ∀ mod, pol.canElim S mod = true → mod = runner)
+    (hNotRunner : m ≠ runner) {Γ τ} (e : Term pol m Γ τ) :
+    RespectsRel (fun _ a b => a = b) (NegBoxRel (ρ := ρ) S) e :=
+  AllGates.mono
+    (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
+    (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
+    (fun _ hA _ _ _ _ _ hrel =>
+      match hrel with
+      | Or.inl htag => absurd (hElimOnlyRunner m (htag ▸ hA)) hNotRunner
+      | Or.inr hinner => hinner)
+    e (AllGates.trivial e)
+
+/-- Negative Seal non-interference: any term `f : Box S τ → Int` in module `m ≠ runner`
+    is independent of the `Box S τ` payload without scanning the AST. -/
 theorem secret_cannot_leak_to_int
     {pol : BoundaryPolicy} {m : Mod} {ρ : String → Type}
     {S : Tag} {runner : Mod}
@@ -484,18 +500,9 @@ theorem secret_cannot_leak_to_int
     (hNotRunner : m ≠ runner)
     {τ : RTy} (f : Term pol m [] (.arr (.box S τ) .int))
     (x₁ x₂ : SemTy ρ τ) :
-    denote (ρ := ρ) f () x₁ = denote (ρ := ρ) f () x₂ := by
-  let Rbox : BoxRel ρ ρ := fun tag _ inner v₁ v₂ => tag = S ∨ inner v₁ v₂
-  have hResp : RespectsRel (fun _ a b => a = b) Rbox f :=
-    AllGates.mono
-      (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
-      (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
-      (fun _ hA _ _ _ _ _ hrel =>
-        match hrel with
-        | Or.inl htag => absurd (hElimOnlyRunner m (htag ▸ hA)) hNotRunner
-        | Or.inr hinner => hinner)
-      f (AllGates.trivial f)
-  exact fundamental_theorem (fun _ a b => a = b) Rbox f hResp () () trivial x₁ x₂ (Or.inl rfl)
+    denote (ρ := ρ) f () x₁ = denote (ρ := ρ) f () x₂ :=
+  fundamental_theorem (fun _ a b => a = b) (NegBoxRel S) f
+    (respectsRel_neg_of_ne hElimOnlyRunner hNotRunner f) () () trivial x₁ x₂ (Or.inl rfl)
 
 def RTy.firstOrderNoBox : RTy → Bool
   | .int | .bool | .tvar _ => true
@@ -503,7 +510,7 @@ def RTy.firstOrderNoBox : RTy → Bool
   | .list a => a.firstOrderNoBox
   | .arr _ _ | .box _ _ => false
 
-private theorem rel_eq_of_firstOrder {ρ : String → Type} {Rbox : BoxRel ρ ρ} :
+theorem rel_eq_of_firstOrder {ρ : String → Type} {Rbox : BoxRel ρ ρ} :
     ∀ {τ : RTy}, τ.firstOrderNoBox = true →
       ∀ {v₁ v₂ : SemTy ρ τ}, Rel (fun _ a b => a = b) Rbox τ v₁ v₂ → v₁ = v₂
   | .int,      _,   _,  _,  h => h
@@ -559,6 +566,30 @@ theorem declassification_noninterference
     · exact congrArg d (rel_eq_of_firstOrder hFO hinner)
   exact hC d d hdRel x₁ x₂ (Or.inl ⟨rfl, rfl, hPub⟩)
 
+abbrev ADTBoxRel {ρ₁ ρ₂ : String → Type} (T : Tag)
+    (R_ADT : ∀ τ', SemTy ρ₁ τ' → SemTy ρ₂ τ' → Prop) : BoxRel ρ₁ ρ₂ :=
+  fun tag a inner v₁ v₂ => if tag = T then R_ADT a v₁ v₂ else inner v₁ v₂
+
+theorem respectsRel_adt_of_ne {pol : BoundaryPolicy} {m owner : Mod} {ρ₁ ρ₂ : String → Type}
+    {T : Tag} (hIntro : ∀ mod, pol.canIntro T mod = true → mod = owner)
+    (hElim  : ∀ mod, pol.canElim  T mod = true → mod = owner)
+    (hNotOwner : m ≠ owner)
+    (Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop)
+    (R_ADT : ∀ τ', SemTy ρ₁ τ' → SemTy ρ₂ τ' → Prop)
+    {Γ τ} (e : Term pol m Γ τ) :
+    RespectsRel Rvar (ADTBoxRel T R_ADT) e :=
+  AllGates.mono
+    (fun tag hA _ _ _ _ _ hrel => by
+      have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
+      simp [ADTBoxRel, htag, hrel])
+    (fun tag hA _ _ _ _ hrel _ _ => by
+      have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
+      simp [ADTBoxRel, htag, hrel])
+    (fun tag hA _ _ _ _ _ hrel => by
+      have htag : tag ≠ T := fun ht => hNotOwner (hElim m (ht ▸ hA))
+      simpa [ADTBoxRel, htag] using hrel)
+    e (AllGates.trivial e)
+
 /-- Bi-Sealed ADT representation independence for any `client` in module `m ≠ owner`. -/
 theorem bisealed_adt_representation_independence
     {pol : BoundaryPolicy} {m : Mod} {ρ : String → Type}
@@ -573,22 +604,10 @@ theorem bisealed_adt_representation_independence
     (hOpRel : ∀ a₁ a₂, R_ADT τ a₁ a₂ → op₁ a₁ = op₂ a₂)
     (x₁ x₂ : SemTy ρ τ) (hxRel : R_ADT τ x₁ x₂) :
     denote (ρ := ρ) client () op₁ x₁ = denote (ρ := ρ) client () op₂ x₂ := by
-  let Rbox : BoxRel ρ ρ := fun tag a inner v₁ v₂ => if tag = T then R_ADT a v₁ v₂ else inner v₁ v₂
-  have hResp : RespectsRel (fun _ a b => a = b) Rbox client :=
-    AllGates.mono
-      (fun tag hA _ _ _ _ _ hrel => by
-        have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
-        simp [Rbox, htag, hrel])
-      (fun tag hA _ _ _ _ hrel _ _ => by
-        have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
-        simp [Rbox, htag, hrel])
-      (fun tag hA _ _ _ _ _ hrel => by
-        have htag : tag ≠ T := fun ht => hNotOwner (hElim m (ht ▸ hA))
-        simpa [Rbox, htag] using hrel)
-      client (AllGates.trivial client)
-  have hC := fundamental_theorem (fun _ a b => a = b) Rbox client hResp () () trivial
-  exact hC op₁ op₂ (fun a₁ a₂ ha => hOpRel a₁ a₂ (by simpa [Rel, Rbox] using ha))
-           x₁ x₂ (by simp [Rel, Rbox, hxRel])
+  have hResp := respectsRel_adt_of_ne hIntro hElim hNotOwner (fun _ (a b : ρ _) => a = b) R_ADT client
+  have hC := fundamental_theorem (fun _ a b => a = b) (ADTBoxRel T R_ADT) client hResp () () trivial
+  exact hC op₁ op₂ (fun a₁ a₂ ha => hOpRel a₁ a₂ (by simpa [Rel, ADTBoxRel] using ha))
+           x₁ x₂ (by simp [Rel, ADTBoxRel, hxRel])
 
 theorem money_cross_type_rep_independence
     {pol : BoundaryPolicy} {m : Mod}

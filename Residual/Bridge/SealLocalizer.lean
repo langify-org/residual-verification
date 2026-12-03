@@ -6,12 +6,12 @@ import Residual.Kernel.Boundary
   =====================================
   Instantiates `Algebra.Localizer` from `Kernel.Boundary` for both Positive Seal forms:
     - `trySeal B p e`: checks only the guard predicate `p` (`denote p (v, ()) = true → P v`),
-      eliminating the entire candidate expression `e` from review!
+      eliminating the entire candidate expression `e` from syntactic review.
     - `wrap B e`: checks `e` under `EnvBoxValid B P γ` (in-scope `Box B` inputs satisfy `P`).
 
   Proves:
     1. `astSize_partition`: `shallowSize + totalCost gateCost (collectOwnerGates e) = e.astSize`
-    2. `collectOwnerGates_non_owner_nil`: non-owner modules (`m ≠ owner`) emit `[]`!
+    2. `collectOwnerGates_non_owner_nil`: non-owner modules (`m ≠ owner`) emit `[]`.
     3. `sealLocalizer`: `.approx` `Localizer` backed by `Boundary.positive_seal_integrity`.
 
   Layer: `Bridge` (connects `Kernel.Boundary` to `Algebra.Tool`).
@@ -31,7 +31,10 @@ def Term.astSize {pol : BoundaryPolicy} {m : Mod} : ∀ {Γ τ}, Term pol m Γ �
   | _, _, .caseSum e₁ e₂ e₃ | _, _, .foldr e₁ e₂ e₃
   | _, _, .ite e₁ e₂ e₃ => 1 + e₁.astSize + e₂.astSize + e₃.astSize
 
-/-- AST nodes eliminated from review by Positive Seal localization. -/
+/-- Syntactic AST nodes eliminated from review by Positive Seal localization.
+    Note: at an owner `wrap B e`, `shallowSize` stops with `0` because `1 + e.shallowSize` is
+    charged to the outer `.wrapSite e` gate while any nested `wrap B` inside `e` is accounted
+    for as its own separate `OwnerGate`, preventing double-counting in `astSize_partition`. -/
 def Term.shallowSize {pol : BoundaryPolicy} {m : Mod} (B : Tag) (owner : Mod) :
     ∀ {Γ τ}, Term pol m Γ τ → Nat
   | _, _, .litInt _ | _, _, .litBool _ | _, _, .var _ | _, _, .nil => 1

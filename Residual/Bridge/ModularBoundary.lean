@@ -4,32 +4,55 @@ import Residual.Bridge.SealLocalizer
 /-!
   Residual/Bridge/ModularBoundary.lean
   =======================================
-  Concrete instantiation of `Algebra.SpecGraph.ModularExtractor` for `Kernel.Boundary`!
+  Relational separate compilation and `ModularExtractor` instantiation over `ModuleDAG`.
 
-  Replaces inline `inMod` switching with proper module-level linking over `ModuleDAG`:
-    1. `boundaryExtractor`: separate-checking `ModularExtractor` where each module `i`
-       checks ONLY its import signature match and its own local `collectOwnerGates`
-       (which is automatically `[]` whenever `modName ≠ owner`!).
-    2. `dag_positive_seal_sound`: global `Cert` over `transitiveObls` guaranteeing both
-       total DAG linking and Positive Seal invariant `P` on the root export.
-    3. `dag_top_runner_noninterference`: placing `"runner"` solely at the top of the DAG
-       (`n - 1`) derives Negative Seal non-interference for all lower modules (`i.val < n - 1`)
-       purely from DAG topology!
+  Lifts `Kernel.Boundary`'s binary logical relation (`fundamental_theorem`) to acyclic module
+  graphs (`evalDAG_rel`), deriving three multi-module corollaries from a single linking engine:
+    1. **Positive Seal (`boundaryExtractor`, `dag_positive_seal_cert`)**: separate checking
+       where each module inspects only its import signature match and local `collectOwnerGates`
+       (which is `[]` whenever `modName ≠ owner`).
+    2. **Negative Seal (`dag_negative_seal_noninterference`, `dag_top_runner_noninterference`)**:
+       for any subgraph that cannot reach `runner` (in particular every lower module `i < n - 1`
+       when `runner` sits at `n - 1`), the linked multi-module export `evalDAG g i` is
+       non-interfering with respect to `Box S`.
+    3. **Bi-Sealed ADT Refactoring (`dag_bisealed_refactor_eq`, `dag_bisealed_refactor_cert`)**:
+       replacing `owner` module implementations across two DAGs `g₁` and `g₂` while leaving all
+       client modules (`modName ≠ owner`) untouched preserves observable root outputs with zero
+       obligations on client modules.
 
   Layer: `Bridge` (connects `Kernel.Boundary` + `Bridge.SealLocalizer` to `Algebra.SpecGraph`).
 -/
 
 namespace Residual
 
-/-! ## 1. Single-Module Package & Acyclic DAG Linker (`evalDAG`) -/
+/-! ## 1. Single-Module Package, Interface Signatures & Acyclic Linker (`evalDAG`) -/
 
 /-- A self-contained module with declared import types `impTys` (corresponding to `g.deps i`),
-    an exported type `expTy`, and an intrinsically-typed body in `modName`. -/
+    an exported type `expTy`, and an intrinsically-typed body in `modName`.
+    Authenticity of `modName` is enforced by the target-language elaborator (`[P]`). -/
 structure BoundaryMod (pol : BoundaryPolicy) where
   modName : Mod
   impTys  : List RTy
   expTy   : RTy
   body    : Term pol modName impTys expTy
+
+def extractModSig {pol : BoundaryPolicy} (m : BoundaryMod pol) (depSpecs : List (Option RTy)) :
+    Option RTy :=
+  if depSpecs = m.impTys.map some then some m.expTy else none
+
+/-- Interface-only type signature check across a `ModuleDAG`. -/
+def dagSig {pol : BoundaryPolicy} {n : Nat} (g : ModuleDAG n (BoundaryMod pol)) (i : Fin n) :
+    Option RTy :=
+  extractModSig (g.impl i)
+    (mapAttach (g.deps i) (fun j hj =>
+      have : j.val < i.val := g.acyclic i j hj
+      dagSig g j))
+termination_by i.val
+
+theorem dagSig_eq {pol : BoundaryPolicy} {n : Nat}
+    (g : ModuleDAG n (BoundaryMod pol)) (i : Fin n) :
+    dagSig g i = extractModSig (g.impl i) ((g.deps i).map (dagSig g)) := by
+  rw [dagSig]; congr 1; exact mapAttach_eq_map (g.deps i) (dagSig g)
 
 abbrev EvalExport (ρ : String → Type) := Σ (τ : RTy), SemTy ρ τ
 
@@ -60,60 +83,172 @@ theorem evalDAG_eq {pol : BoundaryPolicy} {ρ : String → Type} {n : Nat}
   rw [evalDAG]
   simp only [mapAttach_eq_map]
 
-/-! ## 2. Instantiating `Algebra.SpecGraph.ModularExtractor` -/
+/-! ## 2. Relational Separate Compilation Engine (`buildSemEnv_rel`, `evalDAG_rel`) -/
 
-private theorem buildSemEnv_of_deps {pol : BoundaryPolicy} {ρ : String → Type}
-    {B : Tag} {P : ∀ τ, SemTy ρ τ → Prop} {n : Nat}
-    (g : ModuleDAG n (BoundaryMod pol))
+private theorem buildSemEnv_rel {pol : BoundaryPolicy} {ρ₁ ρ₂ : String → Type}
+    {Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop} {Rbox : BoxRel ρ₁ ρ₂} {n : Nat}
+    (g₁ g₂ : ModuleDAG n (BoundaryMod pol))
     (depSpecs : Fin n → Option RTy) :
     ∀ (deps : List (Fin n)) (impTys : List RTy),
       deps.map depSpecs = impTys.map some →
       (∀ j ∈ deps, ∀ τ, depSpecs j = some τ →
-        ∃ (v : SemTy ρ τ), evalDAG (ρ := ρ) g j = some ⟨τ, v⟩ ∧
-          Rel (fun _ x y => x = y) (PosBoxRel B P) τ v v) →
-      ∃ (env : SemEnv ρ impTys),
-        buildSemEnv impTys (deps.map (evalDAG (ρ := ρ) g)) = some env ∧
-        EnvBoxValid B P env
-  | [], [] => fun _ _ => ⟨(), rfl, trivial⟩
+        ∃ (v₁ : SemTy ρ₁ τ) (v₂ : SemTy ρ₂ τ),
+          evalDAG (ρ := ρ₁) g₁ j = some ⟨τ, v₁⟩ ∧
+          evalDAG (ρ := ρ₂) g₂ j = some ⟨τ, v₂⟩ ∧
+          Rel Rvar Rbox τ v₁ v₂) →
+      ∃ (env₁ : SemEnv ρ₁ impTys) (env₂ : SemEnv ρ₂ impTys),
+        buildSemEnv impTys (deps.map (evalDAG (ρ := ρ₁) g₁)) = some env₁ ∧
+        buildSemEnv impTys (deps.map (evalDAG (ρ := ρ₂) g₂)) = some env₂ ∧
+        RelEnv Rvar Rbox env₁ env₂
+  | [], [] => fun _ _ => ⟨(), (), rfl, rfl, trivial⟩
   | [], _ :: _ => fun h _ => by cases h
   | _ :: _, [] => fun h _ => by cases h
   | j :: js, τ :: tys => fun hmap hDeps => by
       simp only [List.map_cons, List.cons.injEq] at hmap
-      rcases hDeps j (List.mem_cons_self ..) τ hmap.1 with ⟨v, hev, hvRel⟩
-      rcases buildSemEnv_of_deps g depSpecs js tys hmap.2
-               (fun k hk => hDeps k (List.mem_cons_of_mem j hk)) with ⟨envRest, hRest, hValidRest⟩
-      refine ⟨(v, envRest), ?_, ⟨hvRel, hValidRest⟩⟩
-      simp [buildSemEnv, hev, hRest]
+      rcases hDeps j (List.mem_cons_self ..) τ hmap.1 with ⟨v₁, v₂, hev₁, hev₂, hvRel⟩
+      rcases buildSemEnv_rel g₁ g₂ depSpecs js tys hmap.2
+               (fun k hk => hDeps k (List.mem_cons_of_mem j hk))
+        with ⟨envRest₁, envRest₂, hRest₁, hRest₂, hRelRest⟩
+      refine ⟨(v₁, envRest₁), (v₂, envRest₂), ?_, ?_, ⟨hvRel, hRelRest⟩⟩
+      · simp [buildSemEnv, hev₁, hRest₁]
+      · simp [buildSemEnv, hev₂, hRest₂]
+
+/-- Module-level relational step between corresponding nodes `m₁` and `m₂`:
+    matching interface types `(impTys, expTy)` and related denoted exports under `RelEnv`. -/
+structure ModStepRel {pol : BoundaryPolicy} {ρ₁ ρ₂ : String → Type}
+    (Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop) (Rbox : BoxRel ρ₁ ρ₂)
+    (m₁ m₂ : BoundaryMod pol) : Prop where
+  imp_eq : m₂.impTys = m₁.impTys
+  exp_eq : m₂.expTy = m₁.expTy
+  sim : ∀ (env₁ : SemEnv ρ₁ m₁.impTys) (env₂ : SemEnv ρ₂ m₁.impTys),
+    RelEnv Rvar Rbox env₁ env₂ →
+    Rel Rvar Rbox m₁.expTy
+      (denote (ρ := ρ₁) m₁.body env₁)
+      (exp_eq ▸ denote (ρ := ρ₂) m₂.body (imp_eq.symm ▸ env₂))
+
+/-- Any unchanged module `m` satisfying `RespectsRel Rvar Rbox m.body` automatically satisfies
+    `ModStepRel` via `fundamental_theorem`. -/
+theorem ModStepRel.of_respects {pol : BoundaryPolicy} {ρ₁ ρ₂ : String → Type}
+    {Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop} {Rbox : BoxRel ρ₁ ρ₂}
+    (m : BoundaryMod pol) (hResp : RespectsRel Rvar Rbox m.body) :
+    ModStepRel Rvar Rbox m m :=
+  ⟨rfl, rfl, fun env₁ env₂ hEnv => fundamental_theorem Rvar Rbox m.body hResp env₁ env₂ hEnv⟩
+
+/-- Explicit simulation constructor for swapping a boundary-owning module's implementation
+    while preserving its external interface `(impTys, expTy)`. -/
+theorem ModStepRel.of_sim {pol : BoundaryPolicy} {ρ₁ ρ₂ : String → Type}
+    {Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop} {Rbox : BoxRel ρ₁ ρ₂}
+    {mod₁ mod₂ : Mod} {impTys : List RTy} {expTy : RTy}
+    (b₁ : Term pol mod₁ impTys expTy) (b₂ : Term pol mod₂ impTys expTy)
+    (hSim : ∀ env₁ env₂, RelEnv Rvar Rbox env₁ env₂ →
+      Rel Rvar Rbox expTy (denote (ρ := ρ₁) b₁ env₁) (denote (ρ := ρ₂) b₂ env₂)) :
+    ModStepRel Rvar Rbox ⟨mod₁, impTys, expTy, b₁⟩ ⟨mod₂, impTys, expTy, b₂⟩ :=
+  ⟨rfl, rfl, hSim⟩
+
+/-- Relational Separate Compilation Theorem over `ModuleDAG`:
+    if every module reachable from `i` shares dependency edges and satisfies `ModStepRel`,
+    then interface linking `dagSig g₁ i = some τ` guarantees total evaluation of both DAGs
+    to `Rel Rvar Rbox τ`-related exports. -/
+theorem evalDAG_rel {pol : BoundaryPolicy} {ρ₁ ρ₂ : String → Type}
+    (Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop) (Rbox : BoxRel ρ₁ ρ₂)
+    {n : Nat} (g₁ g₂ : ModuleDAG n (BoundaryMod pol))
+    (i : Fin n)
+    (hDeps : ∀ k, Reachable g₁ i k → g₂.deps k = g₁.deps k)
+    (hStep : ∀ k, Reachable g₁ i k → ModStepRel Rvar Rbox (g₁.impl k) (g₂.impl k)) :
+    ∀ τ, dagSig g₁ i = some τ →
+      ∃ (v₁ : SemTy ρ₁ τ) (v₂ : SemTy ρ₂ τ),
+        evalDAG (ρ := ρ₁) g₁ i = some ⟨τ, v₁⟩ ∧
+        evalDAG (ρ := ρ₂) g₂ i = some ⟨τ, v₂⟩ ∧
+        Rel Rvar Rbox τ v₁ v₂ := by
+  intro τ hSig
+  rw [dagSig_eq, extractModSig] at hSig
+  rcases h1 : g₁.impl i with ⟨mod₁, imp₁, exp₁, b₁⟩
+  rcases h2 : g₂.impl i with ⟨mod₂, imp₂, exp₂, b₂⟩
+  rw [h1] at hSig
+  dsimp at hSig
+  by_cases hmatch : (g₁.deps i).map (dagSig g₁) = imp₁.map some
+  · simp only [hmatch, ↓reduceIte, Option.some.injEq] at hSig
+    subst hSig
+    have hSub : ∀ j ∈ g₁.deps i, ∀ σ, dagSig g₁ j = some σ →
+        ∃ (v₁ : SemTy ρ₁ σ) (v₂ : SemTy ρ₂ σ),
+          evalDAG (ρ := ρ₁) g₁ j = some ⟨σ, v₁⟩ ∧
+          evalDAG (ρ := ρ₂) g₂ j = some ⟨σ, v₂⟩ ∧
+          Rel Rvar Rbox σ v₁ v₂ := by
+      intro j hj σ hσ
+      have : j.val < i.val := g₁.acyclic i j hj
+      exact evalDAG_rel Rvar Rbox g₁ g₂ j
+        (fun k hk => hDeps k (Reachable.step hj hk))
+        (fun k hk => hStep k (Reachable.step hj hk))
+        σ hσ
+    rcases buildSemEnv_rel g₁ g₂ (dagSig g₁) (g₁.deps i) imp₁ hmatch hSub
+      with ⟨env₁, env₂, hB₁, hB₂, hEnvRel⟩
+    have hHere := hStep i (Reachable.refl i)
+    have hDepsHere := hDeps i (Reachable.refl i)
+    rw [h1, h2] at hHere
+    rcases hHere with ⟨hImp, hExp, hSim⟩
+    dsimp at hImp hExp
+    subst hImp; subst hExp
+    dsimp at hSim
+    refine ⟨denote (ρ := ρ₁) b₁ env₁, denote (ρ := ρ₂) b₂ env₂, ?_, ?_, hSim env₁ env₂ hEnvRel⟩
+    · rw [evalDAG_eq, h1]; dsimp; rw [hB₁]; rfl
+    · rw [evalDAG_eq, h2, hDepsHere]; dsimp; rw [hB₂]; rfl
+  · simp only [hmatch, ↓reduceIte] at hSig; cases hSig
+termination_by i.val
+
+/-! ## 3. Corollary A: Positive Seal `ModularExtractor` (`boundaryExtractor`) -/
 
 /-- Concrete `ModularExtractor` for `BoundaryMod`:
     - `Spec := Option RTy` (`some expTy` iff `depSpecs` matches `impTys`, `none` on link mismatch).
-    - `localObls` extracts `collectOwnerGates B owner m.body` (empty whenever `m.modName ≠ owner`!). -/
+    - `localObls` extracts `collectOwnerGates B owner m.body` (empty whenever `m.modName ≠ owner`). -/
 def boundaryExtractor {pol : BoundaryPolicy} {ρ : String → Type}
     (B : Tag) (owner : Mod) (P : ∀ τ, SemTy ρ τ → Prop)
     (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner) :
     ModularExtractor (OwnerGate.holds (pol := pol) (owner := owner) (ρ := ρ) B P)
       (BoundaryMod pol) (Option RTy) where
-  extractMod m depSpecs :=
-    if depSpecs = m.impTys.map some then some m.expTy else none
-  localObls m _ :=
-    collectOwnerGates B owner m.body
+  extractMod := extractModSig
+  localObls m _ := collectOwnerGates B owner m.body
   satisfies g i s :=
     ∀ τ, s = some τ →
       ∃ (v : SemTy ρ τ), evalDAG (ρ := ρ) g i = some ⟨τ, v⟩ ∧
         Rel (fun _ x y => x = y) (PosBoxRel B P) τ v v
   modSound g i depSpecs hDeps hLoc τ hs := by
+    dsimp [extractModSig] at hs
     by_cases hmatch : (g.deps i).map depSpecs = (g.impl i).impTys.map some
     · simp only [hmatch, ↓reduceIte, Option.some.injEq] at hs
       subst hs
-      rcases buildSemEnv_of_deps (B := B) (P := P) g depSpecs
-               (g.deps i) (g.impl i).impTys hmatch hDeps with ⟨env, hBuild, hEnvValid⟩
+      have hSub : ∀ j ∈ g.deps i, ∀ σ, depSpecs j = some σ →
+          ∃ (v₁ v₂ : SemTy ρ σ),
+            evalDAG (ρ := ρ) g j = some ⟨σ, v₁⟩ ∧
+            evalDAG (ρ := ρ) g j = some ⟨σ, v₂⟩ ∧
+            Rel (fun _ x y => x = y) (PosBoxRel B P) σ v₁ v₂ := by
+        intro j hj σ hσ
+        rcases hDeps j hj σ hσ with ⟨v, hev, hvRel⟩
+        exact ⟨v, v, hev, hev, hvRel⟩
+      rcases buildSemEnv_rel g g depSpecs (g.deps i) (g.impl i).impTys hmatch hSub
+        with ⟨env₁, env₂, hB₁, hB₂, hEnvRel⟩
+      have hEqEnv : env₁ = env₂ := Option.some.inj (hB₁.symm.trans hB₂)
+      subst hEqEnv
       have hGates := collectOwnerGates_sound B owner P (g.impl i).body hLoc
-      have hOpen := positive_seal_open hIntroOnlyOwner (g.impl i).body hGates env hEnvValid
-      refine ⟨denote (ρ := ρ) (g.impl i).body env, ?_, hOpen⟩
-      rw [evalDAG_eq, hBuild]; rfl
+      have hOpen := positive_seal_open hIntroOnlyOwner (g.impl i).body hGates env₁ hEnvRel
+      refine ⟨denote (ρ := ρ) (g.impl i).body env₁, ?_, hOpen⟩
+      rw [evalDAG_eq, hB₁]; rfl
     · simp only [hmatch, ↓reduceIte] at hs; cases hs
 
-/-- Non-owner modules in a `ModuleDAG` contribute ZERO local obligations! -/
+theorem specOf_boundaryExtractor_eq_dagSig {pol : BoundaryPolicy} {ρ : String → Type}
+    (B : Tag) (owner : Mod) (P : ∀ τ, SemTy ρ τ → Prop)
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod pol)) (i : Fin n) :
+    specOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g i = dagSig g i := by
+  rw [specOf_eq, dagSig_eq]
+  dsimp [boundaryExtractor]
+  congr 1
+  apply List.map_congr_left
+  intro j hj
+  have : j.val < i.val := g.acyclic i j hj
+  exact specOf_boundaryExtractor_eq_dagSig B owner P hIntroOnlyOwner g j
+termination_by i.val
+
+/-- Non-owner modules in a `ModuleDAG` contribute zero local obligations. -/
 theorem boundaryExtractor_non_owner_localObls_nil {pol : BoundaryPolicy} {ρ : String → Type}
     (B : Tag) (owner : Mod) (P : ∀ τ, SemTy ρ τ → Prop)
     (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
@@ -124,7 +259,7 @@ theorem boundaryExtractor_non_owner_localObls_nil {pol : BoundaryPolicy} {ρ : S
 
 /-- Compositional `Cert` over a multi-module `BoundaryMod` DAG:
     if `specOf` at `root` yields `some (.box B τ₀)`, checking `transitiveObls` guarantees
-    both total DAG linking and `P τ₀ v` on the linked output! -/
+    both total DAG linking and `P τ₀ v` on the linked output. -/
 theorem dag_positive_seal_cert {pol : BoundaryPolicy} {ρ : String → Type}
     {B : Tag} {owner : Mod} {P : ∀ τ, SemTy ρ τ → Prop}
     (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
@@ -139,20 +274,136 @@ theorem dag_positive_seal_cert {pol : BoundaryPolicy} {ρ : String → Type}
   rcases hSat (.box B τ₀) hSpec with ⟨v, hev, hvRel⟩
   exact ⟨v, hev, (hvRel.2 rfl).1⟩
 
-/-! ## 3. Topological Derivation of Negative Seal Non-Interference -/
+/-! ## 4. Corollary B: Multi-Module Negative Seal Non-Interference over `evalDAG` -/
 
-/-- When `"runner"` is restricted to the top module (`n - 1`) of a `ModuleDAG` so no lower
-    module (`i.val < n - 1`) is named `"runner"`, Negative Seal non-interference holds for
-    every lower module directly from its DAG index — zero AST scan needed! -/
+private theorem reachable_le {Impl : Type} {n : Nat} {g : ModuleDAG n Impl} {i k : Fin n}
+    (h : Reachable g i k) : k.val ≤ i.val := by
+  induction h with
+  | refl => exact Nat.le_refl _
+  | @step a b _ hab _ ih =>
+    have hlt : b.val < a.val := g.acyclic a b hab
+    omega
+
+/-- Multi-module Negative Seal non-interference: if no module reachable from `i` in `g` is
+    `runner`, then linking all transitive imports via `evalDAG g i` yields an exported function
+    `Box S τ → σ` whose first-order result cannot depend on the `Box S τ` payload. -/
+theorem dag_negative_seal_noninterference
+    {pol : BoundaryPolicy} {ρ : String → Type} {S : Tag} {runner : Mod}
+    (hElimOnlyRunner : ∀ mod, pol.canElim S mod = true → mod = runner)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod pol)) (i : Fin n)
+    (hNoRunner : ∀ k, Reachable g i k → (g.impl k).modName ≠ runner)
+    {τ σ : RTy} (hFO : σ.firstOrderNoBox = true)
+    (hSig : dagSig g i = some (.arr (.box S τ) σ)) :
+    ∃ (f : SemTy ρ (.box S τ) → SemTy ρ σ),
+      evalDAG (ρ := ρ) g i = some ⟨.arr (.box S τ) σ, f⟩ ∧
+      ∀ (x₁ x₂ : SemTy ρ τ), f x₁ = f x₂ := by
+  have hStep : ∀ k, Reachable g i k →
+      ModStepRel (fun x (a b : ρ x) => a = b) (NegBoxRel S) (g.impl k) (g.impl k) :=
+    fun k hk => ModStepRel.of_respects (g.impl k)
+      (respectsRel_neg_of_ne hElimOnlyRunner (hNoRunner k hk) (g.impl k).body)
+  rcases evalDAG_rel (fun x (a b : ρ x) => a = b) (NegBoxRel S) g g i (fun _ _ => rfl) hStep
+           (.arr (.box S τ) σ) hSig
+    with ⟨f₁, f₂, hev₁, hev₂, hfRel⟩
+  have hEq : f₁ = f₂ := by
+    have hInj := Option.some.inj (hev₁.symm.trans hev₂)
+    exact eq_of_heq (Sigma.mk.inj hInj).2
+  subst hEq
+  refine ⟨f₁, hev₁, fun x₁ x₂ => ?_⟩
+  exact rel_eq_of_firstOrder hFO (hfRel x₁ x₂ (Or.inl rfl))
+
+/-- Topological corollary: when `runner` may appear only at the top node `n - 1`, acyclicity
+    (`g.acyclic`) prevents every lower module `i < n - 1` from transitively importing `runner`,
+    so `evalDAG g i` is automatically non-interfering with respect to `Box S`. -/
 theorem dag_top_runner_noninterference
     {pol : BoundaryPolicy} {ρ : String → Type} {S : Tag} {runner : Mod}
     (hElimOnlyRunner : ∀ mod, pol.canElim S mod = true → mod = runner)
     {n : Nat} (g : ModuleDAG n (BoundaryMod pol))
     (hRunnerTopOnly : ∀ (j : Fin n), j.val < n - 1 → (g.impl j).modName ≠ runner)
     (i : Fin n) (hi : i.val < n - 1)
-    {τ : RTy} (f : Term pol (g.impl i).modName [] (.arr (.box S τ) .int))
-    (x₁ x₂ : SemTy ρ τ) :
-    denote (ρ := ρ) f () x₁ = denote (ρ := ρ) f () x₂ :=
-  secret_cannot_leak_to_int hElimOnlyRunner (hRunnerTopOnly i hi) f x₁ x₂
+    {τ σ : RTy} (hFO : σ.firstOrderNoBox = true)
+    (hSig : dagSig g i = some (.arr (.box S τ) σ)) :
+    ∃ (f : SemTy ρ (.box S τ) → SemTy ρ σ),
+      evalDAG (ρ := ρ) g i = some ⟨.arr (.box S τ) σ, f⟩ ∧
+      ∀ (x₁ x₂ : SemTy ρ τ), f x₁ = f x₂ :=
+  dag_negative_seal_noninterference hElimOnlyRunner g i
+    (fun k hk => hRunnerTopOnly k (Nat.lt_of_le_of_lt (reachable_le hk) hi))
+    hFO hSig
+
+/-! ## 5. Corollary C: Multi-Module Bi-Sealed ADT Representation Refactoring -/
+
+private def allFin : (n : Nat) → List (Fin n)
+  | 0     => []
+  | n + 1 => ⟨0, Nat.zero_lt_succ n⟩ :: (allFin n).map Fin.succ
+
+private theorem mem_allFin : ∀ {n : Nat} (k : Fin n), k ∈ allFin n
+  | 0,     ⟨_, h⟩ => absurd h (Nat.not_lt_zero _)
+  | _ + 1, ⟨0, _⟩ => List.mem_cons_self ..
+  | _ + 1, ⟨m + 1, h⟩ =>
+      List.mem_cons_of_mem _ (List.mem_map.mpr ⟨⟨m, Nat.lt_of_succ_lt_succ h⟩, mem_allFin _, rfl⟩)
+
+/-- Indices of modules in `g` belonging to `owner` (the residual checklist for ADT refactoring). -/
+def ownerNodes {pol : BoundaryPolicy} (owner : Mod) {n : Nat}
+    (g : ModuleDAG n (BoundaryMod pol)) : List (Fin n) :=
+  (allFin n).filter (fun k => (g.impl k).modName == owner)
+
+theorem mem_ownerNodes {pol : BoundaryPolicy} {owner : Mod} {n : Nat}
+    {g : ModuleDAG n (BoundaryMod pol)} {k : Fin n} :
+    k ∈ ownerNodes owner g ↔ (g.impl k).modName = owner := by
+  simp [ownerNodes, mem_allFin]
+
+/-- Swapping `owner` module implementations of a Bi-Sealed ADT `T` across two `ModuleDAG`s
+    `g₁` and `g₂` while leaving all non-owner modules (`modName ≠ owner`) untouched preserves
+    any first-order root output `σ`, with zero proof obligations on client modules. -/
+theorem dag_bisealed_refactor_eq
+    {pol : BoundaryPolicy} {ρ : String → Type} {T : Tag} {owner : Mod}
+    (hIntro : ∀ mod, pol.canIntro T mod = true → mod = owner)
+    (hElim  : ∀ mod, pol.canElim  T mod = true → mod = owner)
+    (R_ADT : ∀ τ', SemTy ρ τ' → SemTy ρ τ' → Prop)
+    {n : Nat} (g₁ g₂ : ModuleDAG n (BoundaryMod pol)) (root : Fin n)
+    (hDeps : ∀ k, Reachable g₁ root k → g₂.deps k = g₁.deps k)
+    (hClientsUnchanged : ∀ k, Reachable g₁ root k →
+      (g₁.impl k).modName ≠ owner → g₂.impl k = g₁.impl k)
+    (hOwnerSim : ∀ k, Reachable g₁ root k →
+      (g₁.impl k).modName = owner →
+      ModStepRel (fun x (a b : ρ x) => a = b) (ADTBoxRel T R_ADT) (g₁.impl k) (g₂.impl k))
+    {σ : RTy} (hFO : σ.firstOrderNoBox = true)
+    (hSig : dagSig g₁ root = some σ) :
+    ∃ (v : SemTy ρ σ),
+      evalDAG (ρ := ρ) g₁ root = some ⟨σ, v⟩ ∧
+      evalDAG (ρ := ρ) g₂ root = some ⟨σ, v⟩ := by
+  have hStep : ∀ k, Reachable g₁ root k →
+      ModStepRel (fun x (a b : ρ x) => a = b) (ADTBoxRel T R_ADT) (g₁.impl k) (g₂.impl k) := by
+    intro k hk
+    by_cases hOwn : (g₁.impl k).modName = owner
+    · exact hOwnerSim k hk hOwn
+    · rw [hClientsUnchanged k hk hOwn]
+      exact ModStepRel.of_respects (g₁.impl k)
+        (respectsRel_adt_of_ne hIntro hElim hOwn (fun x (a b : ρ x) => a = b) R_ADT (g₁.impl k).body)
+  rcases evalDAG_rel (fun x (a b : ρ x) => a = b) (ADTBoxRel T R_ADT) g₁ g₂ root hDeps hStep σ hSig
+    with ⟨v₁, v₂, hev₁, hev₂, hvRel⟩
+  have hEq : v₁ = v₂ := rel_eq_of_firstOrder hFO hvRel
+  subst hEq
+  exact ⟨v₁, hev₁, hev₂⟩
+
+/-- Certificate packaging of `dag_bisealed_refactor_eq`: verifying `ModStepRel` solely on
+    `ownerNodes owner g₁` suffices for observable equivalence of `g₁` and `g₂` at `root`. -/
+theorem dag_bisealed_refactor_cert
+    {pol : BoundaryPolicy} {ρ : String → Type} {T : Tag} {owner : Mod}
+    (hIntro : ∀ mod, pol.canIntro T mod = true → mod = owner)
+    (hElim  : ∀ mod, pol.canElim  T mod = true → mod = owner)
+    (R_ADT : ∀ τ', SemTy ρ τ' → SemTy ρ τ' → Prop)
+    {n : Nat} (g₁ g₂ : ModuleDAG n (BoundaryMod pol)) (root : Fin n)
+    (hDeps : ∀ k, Reachable g₁ root k → g₂.deps k = g₁.deps k)
+    (hClientsUnchanged : ∀ k, Reachable g₁ root k →
+      (g₁.impl k).modName ≠ owner → g₂.impl k = g₁.impl k)
+    {σ : RTy} (hFO : σ.firstOrderNoBox = true)
+    (hSig : dagSig g₁ root = some σ) :
+    Cert (fun k => ModStepRel (fun x (a b : ρ x) => a = b) (ADTBoxRel T R_ADT) (g₁.impl k) (g₂.impl k))
+         (ownerNodes owner g₁)
+         (∃ (v : SemTy ρ σ),
+           evalDAG (ρ := ρ) g₁ root = some ⟨σ, v⟩ ∧
+           evalDAG (ρ := ρ) g₂ root = some ⟨σ, v⟩) :=
+  ⟨fun hAll => dag_bisealed_refactor_eq hIntro hElim R_ADT g₁ g₂ root hDeps hClientsUnchanged
+    (fun k _ hOwn => hAll k (mem_ownerNodes.mpr hOwn)) hFO hSig⟩
 
 end Residual
