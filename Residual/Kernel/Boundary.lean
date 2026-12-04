@@ -78,71 +78,7 @@ inductive RTy (sig : PrimSig) where
   | list (τ : RTy sig)
   | arr  (τ₁ τ₂ : RTy sig)
   | box  (tag : Tag) (τ : RTy sig)
-
-def RTy.decEq {sig : PrimSig} : (a b : RTy sig) → Decidable (a = b)
-  | .int,       .int       => isTrue rfl
-  | .bool,      .bool      => isTrue rfl
-  | .base x,    .base y    =>
-      match sig.decBase x y with
-      | isTrue h  => isTrue (congrArg RTy.base h)
-      | isFalse h => isFalse (fun heq => h (RTy.base.inj heq))
-  | .tvar x,    .tvar y    =>
-      match _root_.decEq x y with
-      | isTrue h  => isTrue (congrArg RTy.tvar h)
-      | isFalse h => isFalse (fun heq => h (RTy.tvar.inj heq))
-  | .pair a b,  .pair c d  =>
-      match RTy.decEq a c, RTy.decEq b d with
-      | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
-      | isFalse h, _         => isFalse (fun heq => h (RTy.pair.inj heq).1)
-      | _, isFalse h         => isFalse (fun heq => h (RTy.pair.inj heq).2)
-  | .sum a b,   .sum c d   =>
-      match RTy.decEq a c, RTy.decEq b d with
-      | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
-      | isFalse h, _         => isFalse (fun heq => h (RTy.sum.inj heq).1)
-      | _, isFalse h         => isFalse (fun heq => h (RTy.sum.inj heq).2)
-  | .list a,    .list b    =>
-      match RTy.decEq a b with
-      | isTrue h  => isTrue (congrArg RTy.list h)
-      | isFalse h => isFalse (fun heq => h (RTy.list.inj heq))
-  | .arr a b,   .arr c d   =>
-      match RTy.decEq a c, RTy.decEq b d with
-      | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
-      | isFalse h, _         => isFalse (fun heq => h (RTy.arr.inj heq).1)
-      | _, isFalse h         => isFalse (fun heq => h (RTy.arr.inj heq).2)
-  | .box t₁ a,  .box t₂ b  =>
-      match _root_.decEq t₁ t₂, RTy.decEq a b with
-      | isTrue h₁, isTrue h₂ => isTrue (by subst h₁; subst h₂; rfl)
-      | isFalse h, _         => isFalse (fun heq => h (RTy.box.inj heq).1)
-      | _, isFalse h         => isFalse (fun heq => h (RTy.box.inj heq).2)
-  | .int,       .bool      | .int,       .base _    | .int,       .tvar _
-  | .int,       .pair _ _  | .int,       .sum _ _   | .int,       .list _
-  | .int,       .arr _ _   | .int,       .box _ _
-  | .bool,      .int       | .bool,      .base _    | .bool,      .tvar _
-  | .bool,      .pair _ _  | .bool,      .sum _ _   | .bool,      .list _
-  | .bool,      .arr _ _   | .bool,      .box _ _
-  | .base _,    .int       | .base _,    .bool      | .base _,    .tvar _
-  | .base _,    .pair _ _  | .base _,    .sum _ _   | .base _,    .list _
-  | .base _,    .arr _ _   | .base _,    .box _ _
-  | .tvar _,    .int       | .tvar _,    .bool      | .tvar _,    .base _
-  | .tvar _,    .pair _ _  | .tvar _,    .sum _ _   | .tvar _,    .list _
-  | .tvar _,    .arr _ _   | .tvar _,    .box _ _
-  | .pair _ _,  .int       | .pair _ _,  .bool      | .pair _ _,  .base _
-  | .pair _ _,  .tvar _    | .pair _ _,  .sum _ _   | .pair _ _,  .list _
-  | .pair _ _,  .arr _ _   | .pair _ _,  .box _ _
-  | .sum _ _,   .int       | .sum _ _,   .bool      | .sum _ _,   .base _
-  | .sum _ _,   .tvar _    | .sum _ _,   .pair _ _  | .sum _ _,   .list _
-  | .sum _ _,   .arr _ _   | .sum _ _,   .box _ _
-  | .list _,    .int       | .list _,    .bool      | .list _,    .base _
-  | .list _,    .tvar _    | .list _,    .pair _ _  | .list _,    .sum _ _
-  | .list _,    .arr _ _   | .list _,    .box _ _
-  | .arr _ _,   .int       | .arr _ _,   .bool      | .arr _ _,   .base _
-  | .arr _ _,   .tvar _    | .arr _ _,   .pair _ _  | .arr _ _,   .sum _ _
-  | .arr _ _,   .list _    | .arr _ _,   .box _ _
-  | .box _ _,   .int       | .box _ _,   .bool      | .box _ _,   .base _
-  | .box _ _,   .tvar _    | .box _ _,   .pair _ _  | .box _ _,   .sum _ _
-  | .box _ _,   .list _    | .box _ _,   .arr _ _   => isFalse (fun h => by cases h)
-
-instance {sig : PrimSig} : DecidableEq (RTy sig) := RTy.decEq
+  deriving DecidableEq
 
 inductive Mem {sig : PrimSig} : RTy sig → List (RTy sig) → Type where
   | here  {τ Γ}   : Mem τ (τ :: Γ)
@@ -295,9 +231,19 @@ theorem AllGates.and {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
   | unwrap tag hA e' ih => exact ⟨ih h₁.1 h₂.1, h₁.2, h₂.2⟩
   | _ => simp_all [AllGates]
 
-theorem AllGates.trivial {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {Γ τ} (e : Term sig pol m Γ τ) :
-    AllGates (fun _ _ _ => True) (fun _ _ _ => True) (fun _ _ _ => True) e := by
+theorem AllGates.intro {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {W  : ∀ {Γ τ} (tag : Tag), pol.canIntro tag m = true → Term sig pol m Γ τ → Prop}
+    {TS : ∀ {τ}   (tag : Tag), pol.canIntro tag m = true → Term sig pol m [τ] .bool → Prop}
+    {U  : ∀ {Γ τ} (tag : Tag), pol.canElim  tag m = true → Term sig pol m Γ (.box tag τ) → Prop}
+    (hW  : ∀ {Γ τ} (tag : Tag) (h : pol.canIntro tag m = true) (e : Term sig pol m Γ τ), W tag h e)
+    (hTS : ∀ {τ}   (tag : Tag) (h : pol.canIntro tag m = true) (p : Term sig pol m [τ] .bool), TS tag h p)
+    (hU  : ∀ {Γ τ} (tag : Tag) (h : pol.canElim tag m = true) (e : Term sig pol m Γ (.box tag τ)), U tag h e)
+    {Γ τ} (e : Term sig pol m Γ τ) : AllGates W TS U e := by
   induction e <;> simp_all [AllGates]
+
+theorem AllGates.trivial {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {Γ τ} (e : Term sig pol m Γ τ) :
+    AllGates (fun _ _ _ => True) (fun _ _ _ => True) (fun _ _ _ => True) e :=
+  AllGates.intro (fun _ _ _ => True.intro) (fun _ _ _ => True.intro) (fun _ _ _ => True.intro) e
 
 /-- Generic decidability of `AllGates` whenever the three gate slot predicates are decidable. -/
 def AllGates.decidable {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
@@ -408,6 +354,12 @@ abbrev RespectsRel {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {ρ₁ ρ₂
         Rel Rvar Rbox a (denote (τ := .box tag a) e' γ₁) (denote (τ := .box tag a) e' γ₂))
     e
 
+/-- Every term respects any logical relation with identity box interpretation (`Rbox := inner`). -/
+theorem respectsRel_id {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {ρ₁ ρ₂ : String → Type}
+    (Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop) {Γ τ} (e : Term sig pol m Γ τ) :
+    RespectsRel Rvar (fun _ _ inner => inner) e :=
+  AllGates.intro (fun _ _ _ _ _ _ h => h) (fun _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ h => h) e
+
 /-- Fundamental Theorem of the Logical Relation. -/
 theorem fundamental_theorem {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {ρ₁ ρ₂ : String → Type}
     (Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop)
@@ -507,11 +459,7 @@ theorem free_theorem_pair_identity
     if hx : x = "Id" then a = hx ▸ id₀ ∧ b = hx ▸ id₀
     else if hy : x = "Owner" then a = hy ▸ owner₀ ∧ b = hy ▸ owner₀
     else a = b
-  let Rbox : BoxRel (sig := sig) ρ ρ := fun _ _ inner => inner
-  have hResp : RespectsRel Rvar Rbox f :=
-    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
-      f (AllGates.trivial f)
-  have hF := fundamental_theorem Rvar Rbox f hResp () () trivial
+  have hF := fundamental_theorem Rvar (fun _ _ inner => inner) f (respectsRel_id Rvar f) () () trivial
   have hOut := hF (id₀, owner₀) (id₀, owner₀)
     ⟨by show Rvar "Id" id₀ id₀; simp [Rvar], by show Rvar "Owner" owner₀ owner₀; simp [Rvar]⟩
   exact Prod.ext (by simpa [Rel, Rvar] using hOut.1.1) (by simpa [Rel, Rvar] using hOut.2.1)
@@ -536,11 +484,7 @@ theorem free_theorem_list_naturality
   intro ρ₁ ρ₂
   let Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop := fun x =>
     if hx : x = "T" then hx ▸ (fun (a : A) (b : B) => h a = b) else fun _ _ => True
-  let Rbox : BoxRel (sig := sig) ρ₁ ρ₂ := fun _ _ inner => inner
-  have hResp : RespectsRel Rvar Rbox g :=
-    AllGates.mono (fun _ _ _ _ _ _ _ hr => hr) (fun _ _ _ _ _ _ hr _ _ => hr) (fun _ _ _ _ _ _ _ hr => hr)
-      g (AllGates.trivial g)
-  have hG := fundamental_theorem Rvar Rbox g hResp () () trivial
+  have hG := fundamental_theorem Rvar (fun _ _ inner => inner) g (respectsRel_id Rvar g) () () trivial
   have hIn : ListRel (fun a b => h a = b) xs (xs.map h) := listRel_map_graph h xs
   have hOut : ListRel (fun a b => h a = b)
       (denote (ρ := ρ₁) g () xs) (denote (ρ := ρ₂) g () (xs.map h)) :=
@@ -563,11 +507,7 @@ theorem free_theorem_abstract_rep_independence
   let Rvar : ∀ x, ρ₁ x → ρ₂ x → Prop := fun x =>
     if hx : x = "Rep" then hx ▸ (fun (p : Int × Int) (c : Int) => p.1 * 100 + p.2 = c)
     else fun _ _ => True
-  let Rbox : BoxRel (sig := sig) ρ₁ ρ₂ := fun _ _ inner => inner
-  have hResp : RespectsRel Rvar Rbox client :=
-    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
-      client (AllGates.trivial client)
-  have hC := fundamental_theorem Rvar Rbox client hResp () () trivial
+  have hC := fundamental_theorem Rvar (fun _ _ inner => inner) client (respectsRel_id Rvar client) () () trivial
   exact hC getCents₁ getCents₂ (fun _ _ ha => ha) (12, 34) 1234 (by show (12 : Int) * 100 + 34 = 1234; omega)
 
 /-! ## 6. Positive Seal Integrity (Multi-Brand Family & Single-Brand Specialization) -/
@@ -755,6 +695,42 @@ abbrev OwnerGatesValid {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {ρ : St
     (fun _ _ _ => True)
     e
 
+/-- Single-brand ownership map assigning tag `B` to `owner` and leaving all other tags untracked. -/
+@[reducible] def singleOwnerOf (B : Tag) (owner : Mod) : Tag → Option Mod :=
+  fun tag => if tag = B then some owner else none
+
+theorem singleOwnerOf_eq_some {B tag : Tag} {owner own : Mod}
+    (h : singleOwnerOf B owner tag = some own) : tag = B ∧ own = owner := by
+  by_cases ht : tag = B
+  · simp [singleOwnerOf, ht] at h; exact ⟨ht, h.symm⟩
+  · simp [singleOwnerOf, ht] at h
+
+theorem trackedPreds_singleOwnerOf {sig : PrimSig} {ρ : String → Type}
+    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop) :
+    trackedPreds (singleOwnerOf B owner) (fun _ => P) = (fun tag a v => tag = B → P a v) := by
+  funext tag a v; apply propext
+  by_cases h : tag = B <;> simp [trackedPreds, singleOwnerOf, h]
+
+theorem singleOwnerOf_intro {pol : BoundaryPolicy} {B : Tag} {owner : Mod}
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner) :
+    ∀ tag own m', singleOwnerOf B owner tag = some own → pol.canIntro tag m' = true → m' = own :=
+  fun _ _ m' hown hA =>
+    let ⟨ht, ho⟩ := singleOwnerOf_eq_some hown
+    ho ▸ hIntroOnlyOwner m' (ht ▸ hA)
+
+theorem ownerGatesValidFamily_of_single {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {ρ : String → Type} {B : Tag} {owner : Mod} {P : ∀ τ : RTy sig, SemTy ρ τ → Prop}
+    {Γ τ} (e : Term sig pol m Γ τ) (hgate : OwnerGatesValid (ρ := ρ) B owner P e) :
+    OwnerGatesValidFamily (ρ := ρ) (singleOwnerOf B owner) (fun _ => P) e :=
+  AllGates.mono
+    (fun _ _ _ hw hown =>
+      let ⟨ht, ho⟩ := singleOwnerOf_eq_some hown
+      by rw [trackedPreds_singleOwnerOf]; exact hw ho ht)
+    (fun _ _ _ hts hown v _ hb =>
+      let ⟨ht, ho⟩ := singleOwnerOf_eq_some hown
+      hts ho ht v hb)
+    (fun _ _ _ _ => trivial) e hgate
+
 /-- Open-term Positive Seal preservation across arbitrary module environments `γ`
     (the compositional engine used by `Bridge/ModularBoundary.lean`). -/
 theorem positive_seal_open
@@ -765,20 +741,10 @@ theorem positive_seal_open
     (hgate : OwnerGatesValid (ρ := ρ) B owner P e)
     (γ : SemEnv ρ Γ) (hγ : EnvBoxValid B P γ) :
     Rel (fun _ x y => x = y) (PosBoxRel B P) τ (denote (ρ := ρ) e γ) (denote (ρ := ρ) e γ) := by
-  have hResp : RespectsRel (fun _ a b => a = b) (PosBoxRel B P) e :=
-    AllGates.mono
-      (fun tag hA _ hw γ₁ γ₂ hrelEnv hrel =>
-        let ⟨hv₁, hv₂⟩ := envBoxValidFamily_of_relEnv hrelEnv
-        ⟨hrel,
-          fun htag => by subst htag; exact hw (hIntroOnlyOwner m hA) rfl γ₁ hv₁,
-          fun htag => by subst htag; exact hw (hIntroOnlyOwner m hA) rfl γ₂ hv₂⟩)
-      (fun tag hA _ hts v₁ v₂ hrel hb₁ hb₂ =>
-        ⟨hrel,
-          fun htag => by subst htag; exact hts (hIntroOnlyOwner m hA) rfl v₁ hb₁,
-          fun htag => by subst htag; exact hts (hIntroOnlyOwner m hA) rfl v₂ hb₂⟩)
-      (fun _ _ _ _ _ _ _ hrel => hrel.1)
-      e hgate
-  exact fundamental_theorem (fun _ a b => a = b) (PosBoxRel B P) e hResp γ γ hγ
+  dsimp only [EnvBoxValid, PosBoxRel] at hγ ⊢
+  rw [← trackedPreds_singleOwnerOf (owner := owner)] at hγ ⊢
+  exact positive_seal_family_open (singleOwnerOf_intro hIntroOnlyOwner) e
+    (ownerGatesValidFamily_of_single e hgate) γ hγ
 
 /-- Closed Positive Seal integrity: `P` holds on any closed `Box B τ` term. -/
 theorem positive_seal_integrity
@@ -803,14 +769,14 @@ theorem respectsRel_negSet {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
     (hNoElim : ∀ tag, S tag → pol.canElim tag m ≠ true)
     {Γ τ} (e : Term sig pol m Γ τ) :
     RespectsRel (fun _ a b => a = b) (NegBoxRelSet (ρ := ρ) S) e :=
-  AllGates.mono
-    (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
-    (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
-    (fun tag hA _ _ _ _ _ hrel =>
+  AllGates.intro
+    (fun _ _ _ _ _ _ hrel => Or.inr hrel)
+    (fun _ _ _ _ _ hrel _ _ => Or.inr hrel)
+    (fun tag hA _ _ _ _ hrel =>
       match hrel with
       | Or.inl hS => absurd hA (hNoElim tag hS)
       | Or.inr hinner => hinner)
-    e (AllGates.trivial e)
+    e
 
 theorem respectsRel_neg_of_ne {sig : PrimSig} {pol : BoundaryPolicy} {m runner : Mod}
     {ρ : String → Type} {S : Tag}
@@ -833,16 +799,56 @@ theorem secret_cannot_leak_to_int
   fundamental_theorem (fun _ a b => a = b) (NegBoxRel S) f
     (respectsRel_neg_of_ne hElimOnlyRunner hNotRunner f) () () trivial x₁ x₂ (Or.inl rfl)
 
-/-- First-order types whose `.box` tags all satisfy predicate `P` (e.g., non-secret / owned tags). -/
-def RTy.firstOrderBoxPred {sig : PrimSig} (P : Tag → Bool) : RTy sig → Bool
-  | .int | .bool | .base _ | .tvar _ => true
-  | .pair a b | .sum a b => a.firstOrderBoxPred P && b.firstOrderBoxPred P
-  | .list a => a.firstOrderBoxPred P
+/-- First-order types accepting `.tvar` iff `allowVar` and `.box tag` iff `P tag`. -/
+def RTy.firstOrderPred {sig : PrimSig} (allowVar : Bool) (P : Tag → Bool) : RTy sig → Bool
+  | .int | .bool | .base _ => true
+  | .tvar _ => allowVar
+  | .pair a b | .sum a b => a.firstOrderPred allowVar P && b.firstOrderPred allowVar P
+  | .list a => a.firstOrderPred allowVar P
   | .arr _ _ => false
-  | .box tag a => P tag && a.firstOrderBoxPred P
+  | .box tag a => P tag && a.firstOrderPred allowVar P
+
+/-- First-order types whose `.box` tags all satisfy predicate `P` (e.g., non-secret / owned tags). -/
+def RTy.firstOrderBoxPred {sig : PrimSig} (P : Tag → Bool) (τ : RTy sig) : Bool :=
+  τ.firstOrderPred true P
 
 def RTy.firstOrderNoBox {sig : PrimSig} (τ : RTy sig) : Bool :=
   τ.firstOrderBoxPred (fun _ => false)
+
+/-- Generalized equality-collapse lemma for `firstOrderPred`: when every accepted `.tvar` collapses
+    `Rvar` to equality and every accepted `.box` collapses `Rbox` to its inner relation, `Rel`
+    collapses to strict propositional equality. -/
+theorem rel_eq_of_firstOrderPred {sig : PrimSig} {ρ : String → Type}
+    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel (sig := sig) ρ ρ}
+    (allowVar : Bool) (P : Tag → Bool)
+    (hVar : ∀ x v₁ v₂, allowVar = true → Rvar x v₁ v₂ → v₁ = v₂)
+    (hBox : ∀ tag a inner v₁ v₂, P tag = true → Rbox tag a inner v₁ v₂ → inner v₁ v₂) :
+    ∀ {τ : RTy sig}, τ.firstOrderPred allowVar P = true →
+      ∀ {v₁ v₂ : SemTy ρ τ}, Rel Rvar Rbox τ v₁ v₂ → v₁ = v₂
+  | .int,       _,   _,  _,  h => h
+  | .bool,      _,   _,  _,  h => h
+  | .base _,    _,   _,  _,  h => h
+  | .tvar x,    hfo, _,  _,  h => hVar x _ _ hfo h
+  | .pair _ _,  hfo, _,  _,  h => by
+      simp only [RTy.firstOrderPred, Bool.and_eq_true] at hfo
+      exact Prod.ext (rel_eq_of_firstOrderPred allowVar P hVar hBox hfo.1 h.1)
+                     (rel_eq_of_firstOrderPred allowVar P hVar hBox hfo.2 h.2)
+  | .sum _ _,   hfo, s₁, s₂, h => by
+      simp only [RTy.firstOrderPred, Bool.and_eq_true] at hfo
+      cases s₁ <;> cases s₂ <;> simp [Rel] at h
+      · exact congrArg Sum.inl (rel_eq_of_firstOrderPred allowVar P hVar hBox hfo.1 h)
+      · exact congrArg Sum.inr (rel_eq_of_firstOrderPred allowVar P hVar hBox hfo.2 h)
+  | .list a,    hfo, xs, ys, h => by
+      have hsub : ∀ {l₁ l₂}, ListRel (Rel Rvar Rbox a) l₁ l₂ → l₁ = l₂ := by
+        intro l₁ l₂ hl
+        induction hl with
+        | nil => rfl
+        | cons ha _ ih => rw [rel_eq_of_firstOrderPred allowVar P hVar hBox (τ := a) hfo ha, ih]
+      exact hsub h
+  | .arr _ _,   hfo, _,  _,  _ => by cases hfo
+  | .box tag a, hfo, v₁, v₂, h => by
+      simp only [RTy.firstOrderPred, Bool.and_eq_true] at hfo
+      exact rel_eq_of_firstOrderPred allowVar P hVar hBox hfo.2 (hBox tag a _ v₁ v₂ hfo.1 h)
 
 /-- If every `.box` tag accepted by `P` reduces `Rbox` to its inner relation, then `Rel` collapses
     to strict propositional equality on any `firstOrderBoxPred P` type. -/
@@ -850,30 +856,8 @@ theorem rel_eq_of_box_inner {sig : PrimSig} {ρ : String → Type} {Rbox : BoxRe
     (P : Tag → Bool)
     (hBox : ∀ tag a inner v₁ v₂, P tag = true → Rbox tag a inner v₁ v₂ → inner v₁ v₂) :
     ∀ {τ : RTy sig}, τ.firstOrderBoxPred P = true →
-      ∀ {v₁ v₂ : SemTy ρ τ}, Rel (fun _ a b => a = b) Rbox τ v₁ v₂ → v₁ = v₂
-  | .int,      _,   _,  _,  h => h
-  | .bool,     _,   _,  _,  h => h
-  | .base _,   _,   _,  _,  h => h
-  | .tvar _,   _,   _,  _,  h => h
-  | .pair _ _, hfo, _,  _,  h => by
-      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
-      exact Prod.ext (rel_eq_of_box_inner P hBox hfo.1 h.1) (rel_eq_of_box_inner P hBox hfo.2 h.2)
-  | .sum _ _,  hfo, s₁, s₂, h => by
-      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
-      cases s₁ <;> cases s₂ <;> simp [Rel] at h
-      · exact congrArg Sum.inl (rel_eq_of_box_inner P hBox hfo.1 h)
-      · exact congrArg Sum.inr (rel_eq_of_box_inner P hBox hfo.2 h)
-  | .list a,   hfo, xs, ys, h => by
-      have hsub : ∀ {l₁ l₂}, ListRel (Rel (fun _ x y => x = y) Rbox a) l₁ l₂ → l₁ = l₂ := by
-        intro l₁ l₂ hl
-        induction hl with
-        | nil => rfl
-        | cons ha _ ih => rw [rel_eq_of_box_inner P hBox (τ := a) hfo ha, ih]
-      exact hsub h
-  | .arr _ _,  hfo, _,  _,  _ => by cases hfo
-  | .box tag a, hfo, v₁, v₂, h => by
-      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
-      exact rel_eq_of_box_inner P hBox hfo.2 (hBox tag a _ v₁ v₂ hfo.1 h)
+      ∀ {v₁ v₂ : SemTy ρ τ}, Rel (fun _ a b => a = b) Rbox τ v₁ v₂ → v₁ = v₂ :=
+  rel_eq_of_firstOrderPred true P (fun _ _ _ _ he => he) hBox
 
 theorem rel_eq_of_firstOrder {sig : PrimSig} {ρ : String → Type} {Rbox : BoxRel (sig := sig) ρ ρ}
     {τ : RTy sig} (hfo : τ.firstOrderNoBox = true)
@@ -959,14 +943,14 @@ theorem declassification_noninterference
     (x₁ x₂ : SemTy ρ τ) (hPub : PublicEq x₁ x₂) :
     denote (ρ := ρ) client () d x₁ = denote (ρ := ρ) client () d x₂ := by
   have hResp : RespectsRel (fun _ a b => a = b) (DeclBoxRel S PublicEq) client :=
-    AllGates.mono
-      (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
-      (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
-      (fun _ hA _ _ _ _ _ hrel =>
+    AllGates.intro
+      (fun _ _ _ _ _ _ hrel => Or.inr hrel)
+      (fun _ _ _ _ _ hrel _ _ => Or.inr hrel)
+      (fun _ hA _ _ _ _ hrel =>
         match hrel with
         | Or.inl ⟨htag, _⟩ => absurd (hElimOnlyRunner m (htag ▸ hA)) hNotRunner
         | Or.inr hinner => hinner)
-      client (AllGates.trivial client)
+      client
   have hC := fundamental_theorem (fun _ a b => a = b) (DeclBoxRel S PublicEq) client hResp () () trivial
   have hdRel : Rel (fun _ a b => a = b) (DeclBoxRel S PublicEq) (.arr (.box S τ) .int) d d := by
     intro y₁ y₂ hy
@@ -988,17 +972,17 @@ theorem respectsRel_adt_of_ne {sig : PrimSig} {pol : BoundaryPolicy} {m owner : 
     (R_ADT : ∀ τ' : RTy sig, SemTy ρ₁ τ' → SemTy ρ₂ τ' → Prop)
     {Γ τ} (e : Term sig pol m Γ τ) :
     RespectsRel Rvar (ADTBoxRel T R_ADT) e :=
-  AllGates.mono
-    (fun tag hA _ _ _ _ _ hrel => by
+  AllGates.intro
+    (fun tag hA _ _ _ _ hrel => by
       have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
       simp [ADTBoxRel, htag, hrel])
-    (fun tag hA _ _ _ _ hrel _ _ => by
+    (fun tag hA _ _ _ hrel _ _ => by
       have htag : tag ≠ T := fun ht => hNotOwner (hIntro m (ht ▸ hA))
       simp [ADTBoxRel, htag, hrel])
-    (fun tag hA _ _ _ _ _ hrel => by
+    (fun tag hA _ _ _ _ hrel => by
       have htag : tag ≠ T := fun ht => hNotOwner (hElim m (ht ▸ hA))
       simpa [ADTBoxRel, htag] using hrel)
-    e (AllGates.trivial e)
+    e
 
 /-- Bi-Sealed ADT representation independence for any `client` in module `m ≠ owner`. -/
 theorem bisealed_adt_representation_independence

@@ -77,13 +77,8 @@ theorem parametric_capability_preservation
     (γ : SemEnv (effTypeEnv Ext Res fallback) Γ)
     (hCap : CapEnvPreserves fallback P γ) :
     P (denote (ρ := effTypeEnv Ext Res fallback) build γ) := by
-  let Rbox : BoxRel (sig := sig) (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
-    fun _ _ inner => inner
-  have hResp : RespectsRel (effVarRel fallback (fun a b => a = b ∧ P a)) Rbox build :=
-    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
-      build (AllGates.trivial build)
-  have hOut := fundamental_theorem (effVarRel fallback (fun a b => a = b ∧ P a)) Rbox
-    build hResp γ γ hCap
+  have hOut := fundamental_theorem (effVarRel fallback (fun a b => a = b ∧ P a))
+    (fun _ _ inner => inner) build (respectsRel_id _ build) γ γ hCap
   exact ((effVarRel_eff fallback (fun a b => a = b ∧ P a) _ _).mp hOut).2
 
 /-- Certificate bridge from pure capability-bounded construction to `Effect.Exec`:
@@ -115,38 +110,8 @@ theorem parametric_capability_external_cert
 /-! ## 3. Explicit Capability-Swap Non-Interference on Concrete Outputs -/
 
 /-- Concrete first-order types containing no `.tvar`, `.arr`, or `.box`. -/
-def RTy.concreteObservable {sig : PrimSig} : RTy sig → Bool
-  | .int | .bool | .base _ => true
-  | .pair a b | .sum a b => a.concreteObservable && b.concreteObservable
-  | .list a => a.concreteObservable
-  | .tvar _ | .arr _ _ | .box _ _ => false
-
-private theorem rel_eq_of_concreteObservable {sig : PrimSig} {ρ : String → Type}
-    {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel (sig := sig) ρ ρ} :
-    ∀ {τ : RTy sig}, τ.concreteObservable = true →
-      ∀ {v₁ v₂ : SemTy ρ τ}, Rel Rvar Rbox τ v₁ v₂ → v₁ = v₂
-  | .int,      _,   _,  _,  h => h
-  | .bool,     _,   _,  _,  h => h
-  | .base _,   _,   _,  _,  h => h
-  | .pair _ _, hco, _,  _,  h => by
-      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
-      exact Prod.ext (rel_eq_of_concreteObservable hco.1 h.1)
-                     (rel_eq_of_concreteObservable hco.2 h.2)
-  | .sum _ _,  hco, s₁, s₂, h => by
-      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
-      cases s₁ <;> cases s₂ <;> simp [Rel] at h
-      · exact congrArg Sum.inl (rel_eq_of_concreteObservable hco.1 h)
-      · exact congrArg Sum.inr (rel_eq_of_concreteObservable hco.2 h)
-  | .list a,   hco, xs, ys, h => by
-      have hsub : ∀ {l₁ l₂}, ListRel (Rel Rvar Rbox a) l₁ l₂ → l₁ = l₂ := by
-        intro l₁ l₂ hl
-        induction hl with
-        | nil => rfl
-        | cons ha _ ih => rw [rel_eq_of_concreteObservable (τ := a) hco ha, ih]
-      exact hsub h
-  | .tvar _,   hco, _,  _,  _ => by cases hco
-  | .arr _ _,  hco, _,  _,  _ => by cases hco
-  | .box _ _,  hco, _,  _,  _ => by cases hco
+def RTy.concreteObservable {sig : PrimSig} (τ : RTy sig) : Bool :=
+  τ.firstOrderPred false (fun _ => false)
 
 private theorem rel_refl_of_concreteObservable {sig : PrimSig} {ρ : String → Type}
     {Rvar : ∀ x, ρ x → ρ x → Prop} {Rbox : BoxRel (sig := sig) ρ ρ} :
@@ -155,10 +120,10 @@ private theorem rel_refl_of_concreteObservable {sig : PrimSig} {ρ : String → 
   | .bool,     _,   _  => rfl
   | .base _,   _,   _  => rfl
   | .pair _ _, hco, v  => by
-      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      simp only [RTy.concreteObservable, RTy.firstOrderPred, Bool.and_eq_true] at hco
       exact ⟨rel_refl_of_concreteObservable hco.1 v.1, rel_refl_of_concreteObservable hco.2 v.2⟩
   | .sum _ _,  hco, s  => by
-      simp only [RTy.concreteObservable, Bool.and_eq_true] at hco
+      simp only [RTy.concreteObservable, RTy.firstOrderPred, Bool.and_eq_true] at hco
       cases s
       · exact rel_refl_of_concreteObservable hco.1 _
       · exact rel_refl_of_concreteObservable hco.2 _
@@ -202,12 +167,9 @@ theorem parametric_capability_noninterference
     (hEnv : RelEnv (effVarRel fallback R) (fun _ _ inner => inner) γ₁ γ₂) :
     denote (ρ := effTypeEnv Ext Res fallback) build γ₁ =
     denote (ρ := effTypeEnv Ext Res fallback) build γ₂ := by
-  let Rbox : BoxRel (sig := sig) (effTypeEnv Ext Res fallback) (effTypeEnv Ext Res fallback) :=
-    fun _ _ inner => inner
-  have hResp : RespectsRel (effVarRel fallback R) Rbox build :=
-    AllGates.mono (fun _ _ _ _ _ _ _ h => h) (fun _ _ _ _ _ _ h _ _ => h) (fun _ _ _ _ _ _ _ h => h)
-      build (AllGates.trivial build)
-  exact rel_eq_of_concreteObservable hObs
-    (fundamental_theorem (effVarRel fallback R) Rbox build hResp γ₁ γ₂ hEnv)
+  exact rel_eq_of_firstOrderPred false (fun _ => false)
+    (fun _ _ _ hf _ => Bool.noConfusion hf) (fun _ _ _ _ _ hf _ => Bool.noConfusion hf) hObs
+    (fundamental_theorem (effVarRel fallback R) (fun _ _ inner => inner)
+      build (respectsRel_id _ build) γ₁ γ₂ hEnv)
 
 end Residual

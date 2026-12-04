@@ -196,87 +196,19 @@ theorem evalDAG_rel {sig : PrimSig} {pol : BoundaryPolicy} {ρ₁ ρ₂ : String
   · simp only [hmatch, ↓reduceIte] at hSig; cases hSig
 termination_by i.val
 
-/-! ## 3. Corollary A: Positive Seal `ModularExtractor` (`boundaryExtractor`) -/
+/-- Unconditional total evaluation from interface linking alone: if `dagSig g i = some τ`,
+    then `evalDAG g i` evaluates to some `⟨τ, v⟩` (no boundary policy or gate obligations needed). -/
+theorem evalDAG_of_dagSig {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type} {n : Nat}
+    (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n) {τ : RTy sig}
+    (hSig : dagSig g i = some τ) :
+    ∃ (v : SemTy ρ τ), evalDAG (ρ := ρ) g i = some ⟨τ, v⟩ := by
+  rcases evalDAG_rel (ρ₁ := ρ) (ρ₂ := ρ) (fun _ a b => a = b) (fun _ _ inner => inner) g g i
+      (fun _ _ => rfl) (fun k _ => ModStepRel.of_respects (g.impl k) (respectsRel_id _ (g.impl k).body))
+      τ hSig
+    with ⟨v, _, hev, _, _⟩
+  exact ⟨v, hev⟩
 
-/-- Concrete `ModularExtractor` for `BoundaryMod`:
-    - `Spec := Option (RTy sig)` (`some expTy` iff `depSpecs` matches `impTys`, `none` on link mismatch).
-    - `localObls` extracts `collectOwnerGates B owner m.body` (empty whenever `m.modName ≠ owner`). -/
-def boundaryExtractor {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
-    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
-    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner) :
-    ModularExtractor (OwnerGate.holds (sig := sig) (pol := pol) (owner := owner) (ρ := ρ) B P)
-      (BoundaryMod sig pol) (Option (RTy sig)) where
-  extractMod := extractModSig
-  localObls m _ := collectOwnerGates B owner m.body
-  satisfies g i s :=
-    ∀ τ, s = some τ →
-      ∃ (v : SemTy ρ τ), evalDAG (ρ := ρ) g i = some ⟨τ, v⟩ ∧
-        Rel (fun _ x y => x = y) (PosBoxRel B P) τ v v
-  modSound g i depSpecs hDeps hLoc τ hs := by
-    dsimp [extractModSig] at hs
-    by_cases hmatch : (g.deps i).map depSpecs = (g.impl i).impTys.map some
-    · simp only [hmatch, ↓reduceIte, Option.some.injEq] at hs
-      subst hs
-      have hSub : ∀ j ∈ g.deps i, ∀ σ, depSpecs j = some σ →
-          ∃ (v₁ v₂ : SemTy ρ σ),
-            evalDAG (ρ := ρ) g j = some ⟨σ, v₁⟩ ∧
-            evalDAG (ρ := ρ) g j = some ⟨σ, v₂⟩ ∧
-            Rel (fun _ x y => x = y) (PosBoxRel B P) σ v₁ v₂ := by
-        intro j hj σ hσ
-        rcases hDeps j hj σ hσ with ⟨v, hev, hvRel⟩
-        exact ⟨v, v, hev, hev, hvRel⟩
-      rcases buildSemEnv_rel g g depSpecs (g.deps i) (g.impl i).impTys hmatch hSub
-        with ⟨env₁, env₂, hB₁, hB₂, hEnvRel⟩
-      have hEqEnv : env₁ = env₂ := Option.some.inj (hB₁.symm.trans hB₂)
-      subst hEqEnv
-      have hGates := collectOwnerGates_sound B owner P (g.impl i).body hLoc
-      have hOpen := positive_seal_open hIntroOnlyOwner (g.impl i).body hGates env₁ hEnvRel
-      refine ⟨denote (ρ := ρ) (g.impl i).body env₁, ?_, hOpen⟩
-      rw [evalDAG_eq, hB₁]; rfl
-    · simp only [hmatch, ↓reduceIte] at hs; cases hs
-
-theorem specOf_boundaryExtractor_eq_dagSig {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
-    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
-    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
-    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n) :
-    specOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g i = dagSig g i := by
-  rw [specOf_eq, dagSig_eq]
-  dsimp [boundaryExtractor]
-  congr 1
-  apply List.map_congr_left
-  intro j hj
-  have : j.val < i.val := g.acyclic i j hj
-  exact specOf_boundaryExtractor_eq_dagSig B owner P hIntroOnlyOwner g j
-termination_by i.val
-
-/-- Non-owner modules in a `ModuleDAG` contribute zero local obligations. -/
-theorem boundaryExtractor_non_owner_localObls_nil {sig : PrimSig} {pol : BoundaryPolicy}
-    {ρ : String → Type}
-    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
-    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
-    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n)
-    (hne : (g.impl i).modName ≠ owner) :
-    localOblsOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g i = [] :=
-  collectOwnerGates_non_owner_nil B owner hne (g.impl i).body
-
-/-- Compositional `Cert` over a multi-module `BoundaryMod` DAG:
-    if `specOf` at `root` yields `some (.box B τ₀)`, checking `transitiveObls` guarantees
-    both total DAG linking and `P τ₀ v` on the linked output. -/
-theorem dag_positive_seal_cert {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
-    {B : Tag} {owner : Mod} {P : ∀ τ : RTy sig, SemTy ρ τ → Prop}
-    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
-    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (root : Fin n) {τ₀ : RTy sig}
-    (hSpec : specOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g root =
-             some (.box B τ₀)) :
-    Cert (OwnerGate.holds (sig := sig) (pol := pol) (owner := owner) (ρ := ρ) B P)
-         (transitiveObls (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g root)
-         (∃ (v : SemTy ρ τ₀), evalDAG (ρ := ρ) g root = some ⟨.box B τ₀, v⟩ ∧ P τ₀ v) := by
-  refine ⟨fun hAll => ?_⟩
-  have hSat := (graph_cert (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g root).sound hAll
-  rcases hSat (.box B τ₀) hSpec with ⟨v, hev, hvRel⟩
-  exact ⟨v, hev, hvRel.2.1 rfl⟩
-
-/-! ### 3B. Generic & Multi-Brand Positive Seal `ModularExtractor` (`gateExtractor`, `multiBoundaryExtractor`) -/
+/-! ## 3. Corollary A: Positive Seal `ModularExtractor` (`gateExtractor`, `multiBoundaryExtractor`, `boundaryExtractor`) -/
 
 /-- Lift a `ModuleDAG n Impl` to `ModuleDAG n (BoundaryMod sig pol)` via a projection `base`. -/
 def ModuleDAG.mapImpl {Impl Impl' : Type} {n : Nat} (f : Impl → Impl')
@@ -427,6 +359,57 @@ theorem dag_multi_positive_seal_cert {sig : PrimSig} {pol : BoundaryPolicy} {ρ 
             Rel (fun _ x y => x = y) (PosBoxRelFamily (trackedPreds ownerOf Ps)) τ₀ v v) :=
   dag_gate_positive_seal_cert id (fun m => collectMultiOwnerGates ownerOf m.body)
     (fun m h => collectMultiOwnerGates_sound ownerOf Ps m.body h) hIntroOwner g root hOwn hSpec
+
+/-- Concrete single-brand `ModularExtractor` for `BoundaryMod` (specialization of `gateExtractor`
+    using `collectOwnerGates`, empty whenever `m.modName ≠ owner`). -/
+def boundaryExtractor {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner) :
+    ModularExtractor (OwnerGate.holds (sig := sig) (pol := pol) (owner := owner) (ρ := ρ) B P)
+      (BoundaryMod sig pol) (Option (RTy sig)) :=
+  gateExtractor (singleOwnerOf B owner) (fun _ => P) id
+    (fun m => collectOwnerGates B owner m.body)
+    (fun m h => ownerGatesValidFamily_of_single m.body (collectOwnerGates_sound B owner P m.body h))
+    (singleOwnerOf_intro hIntroOnlyOwner)
+
+theorem specOf_boundaryExtractor_eq_dagSig {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n) :
+    specOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g i = dagSig g i :=
+  specOf_gateExtractor_eq_dagSig (singleOwnerOf B owner) (fun _ => P) id
+    (fun m => collectOwnerGates B owner m.body)
+    (fun m h => ownerGatesValidFamily_of_single m.body (collectOwnerGates_sound B owner P m.body h))
+    (singleOwnerOf_intro hIntroOnlyOwner) g i
+
+/-- Non-owner modules in a `ModuleDAG` contribute zero local obligations. -/
+theorem boundaryExtractor_non_owner_localObls_nil {sig : PrimSig} {pol : BoundaryPolicy}
+    {ρ : String → Type}
+    (B : Tag) (owner : Mod) (P : ∀ τ : RTy sig, SemTy ρ τ → Prop)
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n)
+    (hne : (g.impl i).modName ≠ owner) :
+    localOblsOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g i = [] :=
+  collectOwnerGates_non_owner_nil B owner hne (g.impl i).body
+
+/-- Compositional `Cert` over a multi-module `BoundaryMod` DAG:
+    if `specOf` at `root` yields `some (.box B τ₀)`, checking `transitiveObls` guarantees
+    both total DAG linking and `P τ₀ v` on the linked output. -/
+theorem dag_positive_seal_cert {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    {B : Tag} {owner : Mod} {P : ∀ τ : RTy sig, SemTy ρ τ → Prop}
+    (hIntroOnlyOwner : ∀ mod, pol.canIntro B mod = true → mod = owner)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (root : Fin n) {τ₀ : RTy sig}
+    (hSpec : specOf (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g root =
+             some (.box B τ₀)) :
+    Cert (OwnerGate.holds (sig := sig) (pol := pol) (owner := owner) (ρ := ρ) B P)
+         (transitiveObls (boundaryExtractor (ρ := ρ) B owner P hIntroOnlyOwner) g root)
+         (∃ (v : SemTy ρ τ₀), evalDAG (ρ := ρ) g root = some ⟨.box B τ₀, v⟩ ∧ P τ₀ v) :=
+  ⟨fun hAll =>
+    let ⟨v, hev, hP, _⟩ := (dag_gate_positive_seal_cert (ownerOf := singleOwnerOf B owner)
+      (Ps := fun _ => P) id (fun m => collectOwnerGates B owner m.body)
+      (fun m h => ownerGatesValidFamily_of_single m.body (collectOwnerGates_sound B owner P m.body h))
+      (singleOwnerOf_intro hIntroOnlyOwner) g root (owner := owner) (by simp [singleOwnerOf]) hSpec).sound hAll
+    ⟨v, hev, hP⟩⟩
 
 /-! ## 4. Corollary B: Multi-Module Negative Seal Non-Interference over `evalDAG` -/
 
