@@ -13,6 +13,7 @@ import Residual.Kernel.Effect
 import Residual.Bridge.SealLocalizer
 import Residual.Bridge.ModularBoundary
 import Residual.Bridge.EffectBridge
+import Residual.Bridge.ContractBridge
 
 -- 4. Audit: anti-rot counterexamples & concrete regression scenarios
 import Residual.Audit.AlgebraCounterexamples
