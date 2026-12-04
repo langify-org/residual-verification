@@ -792,22 +792,33 @@ theorem positive_seal_integrity
 
 /-! ## 7. Negative Seal Non-Interference & Bi-Sealed ADTs (`m ≠ runner` / `m ≠ owner`) -/
 
+abbrev NegBoxRelSet {sig : PrimSig} {ρ : String → Type} (S : Tag → Prop) : BoxRel (sig := sig) ρ ρ :=
+  fun tag _ inner v₁ v₂ => S tag ∨ inner v₁ v₂
+
 abbrev NegBoxRel {sig : PrimSig} {ρ : String → Type} (S : Tag) : BoxRel (sig := sig) ρ ρ :=
-  fun tag _ inner v₁ v₂ => tag = S ∨ inner v₁ v₂
+  NegBoxRelSet (· = S)
+
+theorem respectsRel_negSet {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {ρ : String → Type} (S : Tag → Prop)
+    (hNoElim : ∀ tag, S tag → pol.canElim tag m ≠ true)
+    {Γ τ} (e : Term sig pol m Γ τ) :
+    RespectsRel (fun _ a b => a = b) (NegBoxRelSet (ρ := ρ) S) e :=
+  AllGates.mono
+    (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
+    (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
+    (fun tag hA _ _ _ _ _ hrel =>
+      match hrel with
+      | Or.inl hS => absurd hA (hNoElim tag hS)
+      | Or.inr hinner => hinner)
+    e (AllGates.trivial e)
 
 theorem respectsRel_neg_of_ne {sig : PrimSig} {pol : BoundaryPolicy} {m runner : Mod}
     {ρ : String → Type} {S : Tag}
     (hElimOnlyRunner : ∀ mod, pol.canElim S mod = true → mod = runner)
     (hNotRunner : m ≠ runner) {Γ τ} (e : Term sig pol m Γ τ) :
     RespectsRel (fun _ a b => a = b) (NegBoxRel (ρ := ρ) S) e :=
-  AllGates.mono
-    (fun _ _ _ _ _ _ _ hrel => Or.inr hrel)
-    (fun _ _ _ _ _ _ hrel _ _ => Or.inr hrel)
-    (fun _ hA _ _ _ _ _ hrel =>
-      match hrel with
-      | Or.inl htag => absurd (hElimOnlyRunner m (htag ▸ hA)) hNotRunner
-      | Or.inr hinner => hinner)
-    e (AllGates.trivial e)
+  respectsRel_negSet (· = S)
+    (fun _ htag hA => hNotRunner (hElimOnlyRunner m (htag ▸ hA))) e
 
 /-- Negative Seal non-interference: any term `f : Box S τ → Int` in module `m ≠ runner`
     is independent of the `Box S τ` payload without scanning the AST. -/
@@ -822,36 +833,52 @@ theorem secret_cannot_leak_to_int
   fundamental_theorem (fun _ a b => a = b) (NegBoxRel S) f
     (respectsRel_neg_of_ne hElimOnlyRunner hNotRunner f) () () trivial x₁ x₂ (Or.inl rfl)
 
-def RTy.firstOrderNoBox {sig : PrimSig} : RTy sig → Bool
+/-- First-order types whose `.box` tags all satisfy predicate `P` (e.g., non-secret / owned tags). -/
+def RTy.firstOrderBoxPred {sig : PrimSig} (P : Tag → Bool) : RTy sig → Bool
   | .int | .bool | .base _ | .tvar _ => true
-  | .pair a b | .sum a b => a.firstOrderNoBox && b.firstOrderNoBox
-  | .list a => a.firstOrderNoBox
-  | .arr _ _ | .box _ _ => false
+  | .pair a b | .sum a b => a.firstOrderBoxPred P && b.firstOrderBoxPred P
+  | .list a => a.firstOrderBoxPred P
+  | .arr _ _ => false
+  | .box tag a => P tag && a.firstOrderBoxPred P
 
-theorem rel_eq_of_firstOrder {sig : PrimSig} {ρ : String → Type} {Rbox : BoxRel (sig := sig) ρ ρ} :
-    ∀ {τ : RTy sig}, τ.firstOrderNoBox = true →
+def RTy.firstOrderNoBox {sig : PrimSig} (τ : RTy sig) : Bool :=
+  τ.firstOrderBoxPred (fun _ => false)
+
+/-- If every `.box` tag accepted by `P` reduces `Rbox` to its inner relation, then `Rel` collapses
+    to strict propositional equality on any `firstOrderBoxPred P` type. -/
+theorem rel_eq_of_box_inner {sig : PrimSig} {ρ : String → Type} {Rbox : BoxRel (sig := sig) ρ ρ}
+    (P : Tag → Bool)
+    (hBox : ∀ tag a inner v₁ v₂, P tag = true → Rbox tag a inner v₁ v₂ → inner v₁ v₂) :
+    ∀ {τ : RTy sig}, τ.firstOrderBoxPred P = true →
       ∀ {v₁ v₂ : SemTy ρ τ}, Rel (fun _ a b => a = b) Rbox τ v₁ v₂ → v₁ = v₂
   | .int,      _,   _,  _,  h => h
   | .bool,     _,   _,  _,  h => h
   | .base _,   _,   _,  _,  h => h
   | .tvar _,   _,   _,  _,  h => h
   | .pair _ _, hfo, _,  _,  h => by
-      simp only [RTy.firstOrderNoBox, Bool.and_eq_true] at hfo
-      exact Prod.ext (rel_eq_of_firstOrder hfo.1 h.1) (rel_eq_of_firstOrder hfo.2 h.2)
+      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
+      exact Prod.ext (rel_eq_of_box_inner P hBox hfo.1 h.1) (rel_eq_of_box_inner P hBox hfo.2 h.2)
   | .sum _ _,  hfo, s₁, s₂, h => by
-      simp only [RTy.firstOrderNoBox, Bool.and_eq_true] at hfo
+      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
       cases s₁ <;> cases s₂ <;> simp [Rel] at h
-      · exact congrArg Sum.inl (rel_eq_of_firstOrder hfo.1 h)
-      · exact congrArg Sum.inr (rel_eq_of_firstOrder hfo.2 h)
+      · exact congrArg Sum.inl (rel_eq_of_box_inner P hBox hfo.1 h)
+      · exact congrArg Sum.inr (rel_eq_of_box_inner P hBox hfo.2 h)
   | .list a,   hfo, xs, ys, h => by
       have hsub : ∀ {l₁ l₂}, ListRel (Rel (fun _ x y => x = y) Rbox a) l₁ l₂ → l₁ = l₂ := by
         intro l₁ l₂ hl
         induction hl with
         | nil => rfl
-        | cons ha _ ih => rw [rel_eq_of_firstOrder (τ := a) hfo ha, ih]
+        | cons ha _ ih => rw [rel_eq_of_box_inner P hBox (τ := a) hfo ha, ih]
       exact hsub h
   | .arr _ _,  hfo, _,  _,  _ => by cases hfo
-  | .box _ _,  hfo, _,  _,  _ => by cases hfo
+  | .box tag a, hfo, v₁, v₂, h => by
+      simp only [RTy.firstOrderBoxPred, Bool.and_eq_true] at hfo
+      exact rel_eq_of_box_inner P hBox hfo.2 (hBox tag a _ v₁ v₂ hfo.1 h)
+
+theorem rel_eq_of_firstOrder {sig : PrimSig} {ρ : String → Type} {Rbox : BoxRel (sig := sig) ρ ρ}
+    {τ : RTy sig} (hfo : τ.firstOrderNoBox = true)
+    {v₁ v₂ : SemTy ρ τ} (h : Rel (fun _ a b => a = b) Rbox τ v₁ v₂) : v₁ = v₂ :=
+  rel_eq_of_box_inner (fun _ => false) (fun _ _ _ _ _ hf _ => Bool.noConfusion hf) hfo h
 
 private def RTy.rsize {sig : PrimSig} : RTy sig → Nat
   | .int | .bool | .base _ | .tvar _ => 1

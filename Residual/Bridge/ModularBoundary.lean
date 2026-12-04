@@ -438,6 +438,31 @@ private theorem reachable_le {Impl : Type} {n : Nat} {g : ModuleDAG n Impl} {i k
     have hlt : b.val < a.val := g.acyclic a b hab
     omega
 
+/-- General multi-module Negative Seal non-interference over `evalDAG`:
+    if no module reachable from `i` can eliminate any tag in `S`, then `evalDAG g i`
+    preserves `NegBoxRelSet S` on the module's entire exported type `τ`. -/
+theorem dag_negative_seal_set_rel
+    {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (S : Tag → Prop)
+    {n : Nat} (g : ModuleDAG n (BoundaryMod sig pol)) (i : Fin n)
+    (hNoElim : ∀ k, Reachable g i k → ∀ tag, S tag → pol.canElim tag (g.impl k).modName ≠ true)
+    {τ : RTy sig} (hSig : dagSig g i = some τ) :
+    ∃ (v : SemTy ρ τ),
+      evalDAG (ρ := ρ) g i = some ⟨τ, v⟩ ∧
+      Rel (fun _ a b => a = b) (NegBoxRelSet (ρ := ρ) S) τ v v := by
+  have hStep : ∀ k, Reachable g i k →
+      ModStepRel (fun x (a b : ρ x) => a = b) (NegBoxRelSet S) (g.impl k) (g.impl k) :=
+    fun k hk => ModStepRel.of_respects (g.impl k)
+      (respectsRel_negSet S (hNoElim k hk) (g.impl k).body)
+  rcases evalDAG_rel (fun x (a b : ρ x) => a = b) (NegBoxRelSet S) g g i (fun _ _ => rfl) hStep
+           τ hSig
+    with ⟨v₁, v₂, hev₁, hev₂, hvRel⟩
+  have hEq : v₁ = v₂ := by
+    have hInj := Option.some.inj (hev₁.symm.trans hev₂)
+    exact eq_of_heq (Sigma.mk.inj hInj).2
+  subst hEq
+  exact ⟨v₁, hev₁, hvRel⟩
+
 /-- Multi-module Negative Seal non-interference: if no module reachable from `i` in `g` is
     `runner`, then linking all transitive imports via `evalDAG g i` yields an exported function
     `Box S τ → σ` whose first-order result cannot depend on the `Box S τ` payload. -/
@@ -451,19 +476,10 @@ theorem dag_negative_seal_noninterference
     ∃ (f : SemTy ρ (.box S τ) → SemTy ρ σ),
       evalDAG (ρ := ρ) g i = some ⟨.arr (.box S τ) σ, f⟩ ∧
       ∀ (x₁ x₂ : SemTy ρ τ), f x₁ = f x₂ := by
-  have hStep : ∀ k, Reachable g i k →
-      ModStepRel (fun x (a b : ρ x) => a = b) (NegBoxRel S) (g.impl k) (g.impl k) :=
-    fun k hk => ModStepRel.of_respects (g.impl k)
-      (respectsRel_neg_of_ne hElimOnlyRunner (hNoRunner k hk) (g.impl k).body)
-  rcases evalDAG_rel (fun x (a b : ρ x) => a = b) (NegBoxRel S) g g i (fun _ _ => rfl) hStep
-           (.arr (.box S τ) σ) hSig
-    with ⟨f₁, f₂, hev₁, hev₂, hfRel⟩
-  have hEq : f₁ = f₂ := by
-    have hInj := Option.some.inj (hev₁.symm.trans hev₂)
-    exact eq_of_heq (Sigma.mk.inj hInj).2
-  subst hEq
-  refine ⟨f₁, hev₁, fun x₁ x₂ => ?_⟩
-  exact rel_eq_of_firstOrder hFO (hfRel x₁ x₂ (Or.inl rfl))
+  rcases dag_negative_seal_set_rel (ρ := ρ) (· = S) g i
+      (fun k hk _ htag hA => hNoRunner k hk (hElimOnlyRunner _ (htag ▸ hA))) hSig
+    with ⟨f, hev, hfRel⟩
+  exact ⟨f, hev, fun x₁ x₂ => rel_eq_of_firstOrder hFO (hfRel x₁ x₂ (Or.inl rfl))⟩
 
 /-- Topological corollary: when `runner` may appear only at the top node `n - 1`, acyclicity
     (`g.acyclic`) prevents every lower module `i < n - 1` from transitively importing `runner`,
