@@ -19,7 +19,9 @@ import Residual.Bridge.ModularBoundary
        path-conditioned telescopes (`PathFrame` + computable `evalPath`), universal
        `ContractObl`, module-scoped `ScopedObl`, and linked-environment `FixedEnvObl`.
     3. Theorem-backed concrete witness refutation (`checkWitness`, `findWitness?`,
-       `witnessTool`, `trivialDischargeTool`, plus `FixedEnvObl` variants).
+       `witnessTool`, `trivialDischargeTool`, plus `FixedEnvObl` variants), finite-domain
+       enumeration (`RTy.enumFinite?`, `enumEnvFinite?`), and vacuity-guarded exhaustive
+       `[P]` discharge (`checkFiniteDomain`, `finiteDischargeTool`, `fixedFiniteDischargeTool`).
     4. Assume–Guarantee Cut over `SpecGraph.ModularExtractor` (`ModSpec`, `ContractMod`,
        `contractExtractor`, `dag_contract_cert`, `dag_contract_of_tool`,
        `contract_non_obligated_zero_local`, `contract_obl_has_owner`).
@@ -812,6 +814,468 @@ def fixedTrivialDischargeTool {sig : PrimSig} {pol : BoundaryPolicy} (ρ : Strin
 
 theorem fixedTrivialDischargeTool_isExact {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type) :
     (fixedTrivialDischargeTool (sig := sig) (pol := pol) ρ).IsExact :=
+  mkExactStepTool_isExact _ _ _
+
+/-! ### Finite-Domain Enumeration & Vacuity-Guarded Exhaustive `[P]` Discharge -/
+
+/-- Bounded Cartesian product: returns `none` if `xs.length * ys.length > cap`,
+    otherwise `some` exhaustive product list `xs × ys`. -/
+def listProductCap {α β : Type} (cap : Nat) (xs : List α) (ys : List β) :
+    Option (List (α × β)) :=
+  if xs.length * ys.length ≤ cap then
+    some (xs.flatMap fun x => ys.map fun y => (x, y))
+  else
+    none
+
+theorem mem_listProductCap {α β : Type} {cap : Nat} {xs : List α} {ys : List β}
+    {ps : List (α × β)} (h : listProductCap cap xs ys = some ps)
+    {a : α} {b : β} (ha : a ∈ xs) (hb : b ∈ ys) :
+    (a, b) ∈ ps := by
+  dsimp [listProductCap] at h
+  split at h
+  · cases h
+    exact List.mem_flatMap.mpr ⟨a, ha, List.mem_map.mpr ⟨b, hb, rfl⟩⟩
+  · cases h
+
+/-- Computable finite-domain enumerator over `RTy`, parameterized by a base-type
+    enumerator `baseEnum?` and state-space cap `cap`. Returns `none` for infinite,
+    polymorphic, function, or over-cap domains. -/
+def RTy.enumFinite? {sig : PrimSig} {ρ : String → Type}
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat) :
+    (τ : RTy sig) → Option (List (SemTy ρ τ))
+  | .bool =>
+    if 2 ≤ cap then some [false, true] else none
+  | .base b =>
+    match baseEnum? b with
+    | some xs => if xs.length ≤ cap then some xs else none
+    | none    => none
+  | .pair a b =>
+    match a.enumFinite? baseEnum? cap with
+    | none    => none
+    | some xs =>
+      match b.enumFinite? baseEnum? cap with
+      | none    => none
+      | some ys => listProductCap cap xs ys
+  | .sum a b =>
+    match a.enumFinite? baseEnum? cap with
+    | none    => none
+    | some xs =>
+      match b.enumFinite? baseEnum? cap with
+      | none    => none
+      | some ys =>
+        if xs.length + ys.length ≤ cap then
+          some (xs.map Sum.inl ++ ys.map Sum.inr)
+        else
+          none
+  | .box _ a =>
+    a.enumFinite? baseEnum? cap
+  | .int | .tvar _ | .list _ | .arr _ _ =>
+    none
+
+theorem RTy.mem_enumFinite? {sig : PrimSig} {ρ : String → Type}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs)
+    {cap : Nat} :
+    ∀ (τ : RTy sig) {xs : List (SemTy ρ τ)},
+      τ.enumFinite? baseEnum? cap = some xs →
+      ∀ v : SemTy ρ τ, v ∈ xs
+  | .bool, xs, h, v => by
+    dsimp [RTy.enumFinite?] at h
+    split at h
+    · cases h; cases v <;> simp
+    · cases h
+  | .base b, xs, h, v => by
+    dsimp [RTy.enumFinite?] at h
+    cases hb : baseEnum? b with
+    | none => simp [hb] at h
+    | some bs =>
+      simp only [hb] at h
+      split at h
+      · cases h; exact hBase b xs hb v
+      · cases h
+  | .pair a b, xs, h, (va, vb) => by
+    dsimp [RTy.enumFinite?] at h
+    cases ha : a.enumFinite? (ρ := ρ) baseEnum? cap with
+    | none => simp [ha] at h
+    | some xsA =>
+      simp only [ha] at h
+      cases hb : b.enumFinite? (ρ := ρ) baseEnum? cap with
+      | none => simp [hb] at h
+      | some xsB =>
+        simp only [hb] at h
+        exact mem_listProductCap h
+          (RTy.mem_enumFinite? hBase a ha va)
+          (RTy.mem_enumFinite? hBase b hb vb)
+  | .sum a b, xs, h, v => by
+    dsimp [RTy.enumFinite?] at h
+    cases ha : a.enumFinite? (ρ := ρ) baseEnum? cap with
+    | none => simp [ha] at h
+    | some xsA =>
+      simp only [ha] at h
+      cases hb : b.enumFinite? (ρ := ρ) baseEnum? cap with
+      | none => simp [hb] at h
+      | some xsB =>
+        simp only [hb] at h
+        split at h
+        · cases h
+          cases v with
+          | inl va =>
+            exact List.mem_append_left _
+              (List.mem_map.mpr ⟨va, RTy.mem_enumFinite? hBase a ha va, rfl⟩)
+          | inr vb =>
+            exact List.mem_append_right _
+              (List.mem_map.mpr ⟨vb, RTy.mem_enumFinite? hBase b hb vb, rfl⟩)
+        · cases h
+  | .box _ a, xs, h, v =>
+    RTy.mem_enumFinite? hBase a h v
+  | .int, _, h, _ | .tvar _, _, h, _ | .list _, _, h, _ | .arr _ _, _, h, _ => by
+    cases h
+
+/-- Computable finite-domain enumerator over environment contexts `List (RTy sig)`.
+    Subsumes the 0-parameter unit environment `[] ↦ some [()]` whenever `1 ≤ cap`. -/
+def enumEnvFinite? {sig : PrimSig} {ρ : String → Type}
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat) :
+    (Γ : List (RTy sig)) → Option (List (SemEnv ρ Γ))
+  | [] =>
+    if 1 ≤ cap then some [()] else none
+  | τ :: Γ' =>
+    match τ.enumFinite? baseEnum? cap with
+    | none    => none
+    | some xs =>
+      match enumEnvFinite? baseEnum? cap Γ' with
+      | none    => none
+      | some ys => listProductCap cap xs ys
+
+theorem mem_enumEnvFinite? {sig : PrimSig} {ρ : String → Type}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs)
+    {cap : Nat} :
+    ∀ (Γ : List (RTy sig)) {envs : List (SemEnv ρ Γ)},
+      enumEnvFinite? baseEnum? cap Γ = some envs →
+      ∀ γ : SemEnv ρ Γ, γ ∈ envs
+  | [], envs, h, () => by
+    dsimp [enumEnvFinite?] at h
+    split at h
+    · cases h; exact List.mem_cons_self ..
+    · cases h
+  | τ :: Γ', envs, h, (v, γ') => by
+    dsimp [enumEnvFinite?] at h
+    cases hτ : τ.enumFinite? (ρ := ρ) baseEnum? cap with
+    | none => simp [hτ] at h
+    | some xs =>
+      simp only [hτ] at h
+      cases hΓ : enumEnvFinite? (ρ := ρ) baseEnum? cap Γ' with
+      | none => simp [hΓ] at h
+      | some ys =>
+        simp only [hΓ] at h
+        exact mem_listProductCap h
+          (RTy.mem_enumFinite? hBase τ hτ v)
+          (mem_enumEnvFinite? hBase Γ' hΓ γ')
+
+/-- Universal semantic validity of an optional-boolean obligation evaluator:
+    `none` = path unreachable / precondition false, `some true` = reached & holds,
+    `some false` = reached & violated. -/
+def EvalHolds {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    (eval : SemEnv ρ Γ → Option Bool) : Prop :=
+  ∀ γ, match eval γ with
+    | some b => b = true
+    | none   => True
+
+theorem EvalHolds_iff {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    (eval : SemEnv ρ Γ → Option Bool) :
+    EvalHolds eval ↔ ∀ γ b, eval γ = some b → b = true := by
+  constructor
+  · intro h γ b hev; have hγ := h γ; rw [hev] at hγ; exact hγ
+  · intro h γ; cases hev : eval γ with
+    | none => trivial
+    | some b => exact h γ b hev
+
+/-- Single-evaluator core for `ContractObl`. -/
+def evalContractObl {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type)
+    (obl : ContractObl sig pol) (γ : SemEnv ρ obl.entryΓ) : Option Bool :=
+  (evalPath (ρ := ρ) obl.path γ).map (denote (ρ := ρ) obl.check)
+
+theorem ContractObl.holds_iff_eval {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (obl : ContractObl sig pol) :
+    obl.holds ρ ↔ EvalHolds (evalContractObl ρ obl) := by
+  constructor
+  · intro h γ
+    dsimp [evalContractObl]
+    have hγ := h γ
+    cases hp : evalPath (ρ := ρ) obl.path γ with
+    | none => trivial
+    | some δ => rw [hp] at hγ; exact hγ
+  · intro h γ
+    have hγ := h γ
+    dsimp [evalContractObl] at hγ
+    cases hp : evalPath (ρ := ρ) obl.path γ with
+    | none => trivial
+    | some δ => rw [hp] at hγ; exact hγ
+
+/-- Single-evaluator core for `FixedEnvObl`. -/
+def evalFixedObl {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (fobl : FixedEnvObl sig pol ρ) (γ : SemEnv ρ fobl.obl.paramΓ) : Option Bool :=
+  (evalPath (ρ := ρ) fobl.obl.path (appendEnv γ fobl.depEnv)).map (denote (ρ := ρ) fobl.obl.check)
+
+theorem FixedEnvObl.holds_iff_eval {sig : PrimSig} {pol : BoundaryPolicy} {ρ : String → Type}
+    (fobl : FixedEnvObl sig pol ρ) :
+    fobl.holds ↔ EvalHolds (evalFixedObl fobl) := by
+  constructor
+  · intro h γ
+    dsimp [evalFixedObl]
+    cases hp : evalPath (ρ := ρ) fobl.obl.path (appendEnv γ fobl.depEnv) with
+    | none => trivial
+    | some δ => exact h γ δ hp
+  · intro h γ δ hp
+    have hγ := h γ
+    dsimp [evalFixedObl] at hγ
+    rw [hp] at hγ
+    exact hγ
+
+/-- Outcome of vacuity-guarded exhaustive finite-domain checking over `SemEnv ρ Γ`:
+    - `proved`: every input passes AND at least one input reached `some true` (non-vacuous `[P]`).
+    - `refuted witness`: concrete input `witness` reached `some false` (`[P]` disproof).
+    - `vacuous`: finite domain enumerated, but every input returned `none` (0 reaching inputs).
+    - `notFinite`: domain is infinite or exceeds the enumeration cap. -/
+inductive FiniteCheckResult {sig : PrimSig} (Γ : List (RTy sig)) (ρ : String → Type) where
+  | proved
+  | refuted (witness : SemEnv ρ Γ)
+  | vacuous
+  | notFinite
+
+private def scanFiniteEnvs {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    (eval : SemEnv ρ Γ → Option Bool) :
+    Bool → List (SemEnv ρ Γ) → FiniteCheckResult Γ ρ
+  | seen, []      => if seen then .proved else .vacuous
+  | seen, γ :: gs =>
+    match eval γ with
+    | some false => .refuted γ
+    | some true  => scanFiniteEnvs eval true gs
+    | none       => scanFiniteEnvs eval seen gs
+
+/-- Vacuity-guarded exhaustive finite-domain checker over any evaluator `eval`. -/
+def checkFiniteDomain {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (eval : SemEnv ρ Γ → Option Bool) : FiniteCheckResult Γ ρ :=
+  match enumEnvFinite? (ρ := ρ) baseEnum? cap Γ with
+  | none      => .notFinite
+  | some envs => scanFiniteEnvs eval false envs
+
+private theorem scanFiniteEnvs_proved {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {eval : SemEnv ρ Γ → Option Bool} :
+    ∀ {seen : Bool} {envs : List (SemEnv ρ Γ)},
+      scanFiniteEnvs eval seen envs = .proved →
+      (∀ γ ∈ envs, match eval γ with | some b => b = true | none => True) ∧
+      (seen = true ∨ ∃ γ ∈ envs, eval γ = some true)
+  | true, [], _ => ⟨(fun _ h => nomatch h), Or.inl rfl⟩
+  | false, [], h => by cases h
+  | seen, γ :: gs, h => by
+    dsimp [scanFiniteEnvs] at h
+    cases hev : eval γ with
+    | none =>
+      rw [hev] at h
+      rcases scanFiniteEnvs_proved h with ⟨hAll, hSeen⟩
+      refine ⟨fun x hx => ?_, ?_⟩
+      · rcases List.mem_cons.mp hx with rfl | hx'
+        · rw [hev]; trivial
+        · exact hAll x hx'
+      · rcases hSeen with hs | ⟨x, hx, hxt⟩
+        · exact Or.inl hs
+        · exact Or.inr ⟨x, List.mem_cons_of_mem γ hx, hxt⟩
+    | some b =>
+      cases b with
+      | false => rw [hev] at h; cases h
+      | true =>
+        rw [hev] at h
+        rcases scanFiniteEnvs_proved h with ⟨hAll, _⟩
+        refine ⟨fun x hx => ?_, Or.inr ⟨γ, List.mem_cons_self .., hev⟩⟩
+        rcases List.mem_cons.mp hx with rfl | hx'
+        · rw [hev]
+        · exact hAll x hx'
+
+private theorem scanFiniteEnvs_refuted {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {eval : SemEnv ρ Γ → Option Bool} :
+    ∀ {seen : Bool} {envs : List (SemEnv ρ Γ)} {w : SemEnv ρ Γ},
+      scanFiniteEnvs eval seen envs = .refuted w →
+      eval w = some false
+  | true, [], _, h => by cases h
+  | false, [], _, h => by cases h
+  | seen, γ :: gs, w, h => by
+    dsimp [scanFiniteEnvs] at h
+    cases hev : eval γ with
+    | none => rw [hev] at h; exact scanFiniteEnvs_refuted h
+    | some b =>
+      cases b with
+      | false => rw [hev] at h; cases h; exact hev
+      | true  => rw [hev] at h; exact scanFiniteEnvs_refuted h
+
+private theorem scanFiniteEnvs_vacuous {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {eval : SemEnv ρ Γ → Option Bool} :
+    ∀ {seen : Bool} {envs : List (SemEnv ρ Γ)},
+      scanFiniteEnvs eval seen envs = .vacuous →
+      seen = false ∧ ∀ γ ∈ envs, eval γ = none
+  | true, [], h => by cases h
+  | false, [], _ => ⟨rfl, fun _ h => nomatch h⟩
+  | seen, γ :: gs, h => by
+    dsimp [scanFiniteEnvs] at h
+    cases hev : eval γ with
+    | none =>
+      rw [hev] at h
+      rcases scanFiniteEnvs_vacuous h with ⟨hSeen, hAll⟩
+      refine ⟨hSeen, fun x hx => ?_⟩
+      rcases List.mem_cons.mp hx with rfl | hx'
+      · exact hev
+      · exact hAll x hx'
+    | some b =>
+      cases b with
+      | false => rw [hev] at h; cases h
+      | true  =>
+        rw [hev] at h
+        rcases scanFiniteEnvs_vacuous h with ⟨hSeen, _⟩
+        cases hSeen
+
+theorem checkFiniteDomain_proved {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs)
+    {cap : Nat} {eval : SemEnv ρ Γ → Option Bool}
+    (h : checkFiniteDomain baseEnum? cap eval = .proved) :
+    EvalHolds eval ∧ ∃ γ : SemEnv ρ Γ, eval γ = some true := by
+  dsimp [checkFiniteDomain] at h
+  cases he : enumEnvFinite? (ρ := ρ) baseEnum? cap Γ with
+  | none => rw [he] at h; cases h
+  | some envs =>
+    rw [he] at h
+    rcases scanFiniteEnvs_proved h with ⟨hAll, hSeen⟩
+    refine ⟨fun γ => hAll γ (mem_enumEnvFinite? hBase Γ he γ), ?_⟩
+    rcases hSeen with hFalse | ⟨γ, _, hγ⟩
+    · cases hFalse
+    · exact ⟨γ, hγ⟩
+
+theorem checkFiniteDomain_refuted {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    {cap : Nat} {eval : SemEnv ρ Γ → Option Bool} {γ : SemEnv ρ Γ}
+    (h : checkFiniteDomain baseEnum? cap eval = .refuted γ) :
+    eval γ = some false ∧ ¬ EvalHolds eval := by
+  dsimp [checkFiniteDomain] at h
+  cases he : enumEnvFinite? (ρ := ρ) baseEnum? cap Γ with
+  | none => rw [he] at h; cases h
+  | some envs =>
+    rw [he] at h
+    have hFalse : eval γ = some false := scanFiniteEnvs_refuted h
+    refine ⟨hFalse, fun hHolds => ?_⟩
+    have hγ := hHolds γ
+    rw [hFalse] at hγ
+    cases hγ
+
+theorem checkFiniteDomain_vacuous {sig : PrimSig} {ρ : String → Type} {Γ : List (RTy sig)}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs)
+    {cap : Nat} {eval : SemEnv ρ Γ → Option Bool}
+    (h : checkFiniteDomain baseEnum? cap eval = .vacuous) :
+    ∀ γ : SemEnv ρ Γ, eval γ = none := by
+  dsimp [checkFiniteDomain] at h
+  cases he : enumEnvFinite? (ρ := ρ) baseEnum? cap Γ with
+  | none => rw [he] at h; cases h
+  | some envs =>
+    rw [he] at h
+    exact fun γ => (scanFiniteEnvs_vacuous h).2 γ (mem_enumEnvFinite? hBase Γ he γ)
+
+private def finiteStepCore {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod} {ρ : String → Type}
+    {paramΓ gateΓ : List (RTy sig)}
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (check : Term sig pol m gateΓ .bool)
+    (eval : SemEnv ρ paramΓ → Option Bool) : Option Bool :=
+  if check.isLitTrue then
+    some true
+  else
+    match checkFiniteDomain baseEnum? cap eval with
+    | .proved    => some true
+    | .refuted _ => some false
+    | .vacuous   => none
+    | .notFinite => none
+
+private theorem finiteStepCore_true {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {ρ : String → Type} {paramΓ gateΓ : List (RTy sig)}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs)
+    {cap : Nat} {check : Term sig pol m gateΓ .bool}
+    {eval : SemEnv ρ paramΓ → Option Bool}
+    (hLit : check.isLitTrue = true → EvalHolds eval)
+    (h : finiteStepCore baseEnum? cap check eval = some true) :
+    EvalHolds eval := by
+  dsimp [finiteStepCore] at h
+  cases hl : check.isLitTrue with
+  | true  => exact hLit hl
+  | false =>
+    simp only [hl, Bool.false_eq_true, ↓reduceIte] at h
+    cases hc : checkFiniteDomain baseEnum? cap eval with
+    | proved    => exact (checkFiniteDomain_proved hBase hc).1
+    | refuted _ => simp [hc] at h
+    | vacuous   => simp [hc] at h
+    | notFinite => simp [hc] at h
+
+private theorem finiteStepCore_false {sig : PrimSig} {pol : BoundaryPolicy} {m : Mod}
+    {ρ : String → Type} {paramΓ gateΓ : List (RTy sig)}
+    {baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))}
+    {cap : Nat} {check : Term sig pol m gateΓ .bool}
+    {eval : SemEnv ρ paramΓ → Option Bool}
+    (h : finiteStepCore baseEnum? cap check eval = some false) :
+    ¬ EvalHolds eval := by
+  dsimp [finiteStepCore] at h
+  cases hl : check.isLitTrue with
+  | true  => simp [hl] at h
+  | false =>
+    simp only [hl, Bool.false_eq_true, ↓reduceIte] at h
+    cases hc : checkFiniteDomain baseEnum? cap eval with
+    | proved    => simp [hc] at h
+    | refuted _ => exact (checkFiniteDomain_refuted hc).2
+    | vacuous   => simp [hc] at h
+    | notFinite => simp [hc] at h
+
+/-- Exact `[P]` vacuity-guarded finite-domain discharger for `ContractObl`:
+    discharges syntactic `.litBool true` checks and non-vacuous finite domains
+    (`.proved`), refutes on any concrete finite counterexample (`.refuted`),
+    and leaves `.vacuous` or `.notFinite` obligations residual
+    (never laundering vacuous contradictory preconditions into `[P]`). -/
+def finiteDischargeTool {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type)
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs) :
+    Tool (ContractObl.holds (sig := sig) (pol := pol) ρ) :=
+  mkExactStepTool
+    (fun obl => finiteStepCore baseEnum? cap obl.check (evalContractObl ρ obl))
+    (fun obl h => (ContractObl.holds_iff_eval obl).mpr
+      (finiteStepCore_true hBase
+        (fun hl => (ContractObl.holds_iff_eval obl).mp
+          ((ContractObl.holds_iff obl).mpr fun _ δ _ => obl.check.denote_of_isLitTrue hl δ)) h))
+    (fun obl h hHolds => finiteStepCore_false h ((ContractObl.holds_iff_eval obl).mp hHolds))
+
+theorem finiteDischargeTool_isExact {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type)
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs) :
+    (finiteDischargeTool (sig := sig) (pol := pol) ρ baseEnum? cap hBase).IsExact :=
+  mkExactStepTool_isExact _ _ _
+
+/-- Exact `[P]` vacuity-guarded finite-domain discharger for `FixedEnvObl`:
+    discharges syntactic `.litBool true` checks and non-vacuous finite parameter domains
+    (`.proved`), refutes on any concrete finite counterexample (`.refuted`),
+    and leaves `.vacuous` or `.notFinite` obligations residual
+    (never laundering vacuous contradictory preconditions into `[P]`). -/
+def fixedFiniteDischargeTool {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type)
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs) :
+    Tool (FixedEnvObl.holds (sig := sig) (pol := pol) (ρ := ρ)) :=
+  mkExactStepTool
+    (fun f => finiteStepCore baseEnum? cap f.obl.check (evalFixedObl f))
+    (fun f h => (FixedEnvObl.holds_iff_eval f).mpr
+      (finiteStepCore_true hBase
+        (fun hl => (FixedEnvObl.holds_iff_eval f).mp
+          (fun _ δ _ => f.obl.check.denote_of_isLitTrue hl δ)) h))
+    (fun f h hHolds => finiteStepCore_false h ((FixedEnvObl.holds_iff_eval f).mp hHolds))
+
+theorem fixedFiniteDischargeTool_isExact {sig : PrimSig} {pol : BoundaryPolicy} (ρ : String → Type)
+    (baseEnum? : (b : sig.Base) → Option (List (sig.Sem b))) (cap : Nat)
+    (hBase : ∀ b xs, baseEnum? b = some xs → ∀ v : sig.Sem b, v ∈ xs) :
+    (fixedFiniteDischargeTool (sig := sig) (pol := pol) ρ baseEnum? cap hBase).IsExact :=
   mkExactStepTool_isExact _ _ _
 
 /-! ## 4. Assume–Guarantee Cut over `SpecGraph.ModularExtractor` -/
