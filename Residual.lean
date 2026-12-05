@@ -13,6 +13,7 @@ import Residual.Kernel.Effect
 import Residual.Bridge.SealLocalizer
 import Residual.Bridge.ModularBoundary
 import Residual.Bridge.EffectBridge
+import Residual.Bridge.ValueEffect
 import Residual.Bridge.ContractBridge
 import Residual.Bridge.SymArith
 
