@@ -1740,28 +1740,266 @@ theorem symDenote_sound {sig : PrimSig} (sps : SymPrimSig sig) {pol : BoundaryPo
   | _, τ, .unwrap tag _ e, sγ, γ, n, env, hR => by
       dsimp [symDenote, denote]; exact symDenote_sound sps (τ := .box tag τ) e sγ γ n env hR
 
-/-! ## 7. Guarded Boolean Refutation (`symCheckGuardedBool`) -/
+/-! ## 7. Unit-Propagating Guarded Boolean Refutation (`symCheckGuardedBool`) -/
+
+private def evalKnown (atoms : List SymAtom) : SymBool → Option Bool
+  | .const b   => some b
+  | .atom a    =>
+      if a ∈ atoms then some true
+      else if a.negate ∈ atoms then some false
+      else none
+  | .not x     => (evalKnown atoms x).map (!·)
+  | .and x y   =>
+      match evalKnown atoms x with
+      | some false => some false
+      | some true  => evalKnown atoms y
+      | none =>
+          match evalKnown atoms y with
+          | some false => some false
+          | _          => none
+  | .or x y    =>
+      match evalKnown atoms x with
+      | some true  => some true
+      | some false => evalKnown atoms y
+      | none =>
+          match evalKnown atoms y with
+          | some true => some true
+          | _         => none
+  | .ite c t e =>
+      match evalKnown atoms c with
+      | some true  => evalKnown atoms t
+      | some false => evalKnown atoms e
+      | none       => none
+
+private theorem evalKnown_sound (atoms : List SymAtom) (env : SymValEnv)
+    (hA : ∀ a ∈ atoms, a.holds env) :
+    ∀ (b : SymBool) (v : Bool), evalKnown atoms b = some v → b.eval env = v
+  | .const _, _, h => by cases h; rfl
+  | .atom a, v, h => by
+      dsimp [evalKnown] at h
+      split at h
+      · rename_i hm
+        cases h
+        exact (SymAtom.evalBool_eq_true_iff env a).mpr (hA a hm)
+      · split at h
+        · rename_i hnm
+          cases h
+          have hNeg : a.negate.evalBool env = true :=
+            (SymAtom.evalBool_eq_true_iff env a.negate).mpr (hA a.negate hnm)
+          rw [SymAtom.evalBool_negate] at hNeg
+          cases hv : a.evalBool env <;> simp [SymBool.eval, hv] at hNeg ⊢
+        · cases h
+  | .not x, v, h => by
+      dsimp [evalKnown] at h
+      cases hx : evalKnown atoms x with
+      | none => simp [hx] at h
+      | some vx =>
+        simp only [hx, Option.map_some, Option.some.injEq] at h
+        subst h
+        simp [SymBool.eval, evalKnown_sound atoms env hA x vx hx]
+  | .and x y, v, h => by
+      dsimp [evalKnown] at h
+      cases hx : evalKnown atoms x with
+      | some vx =>
+        cases vx with
+        | false =>
+          simp only [hx, Option.some.injEq] at h
+          subst h
+          simp [SymBool.eval, evalKnown_sound atoms env hA x false hx]
+        | true =>
+          simp only [hx] at h
+          simp [SymBool.eval, evalKnown_sound atoms env hA x true hx,
+            evalKnown_sound atoms env hA y v h]
+      | none =>
+        simp only [hx] at h
+        cases hy : evalKnown atoms y with
+        | some vy =>
+          cases vy with
+          | false =>
+            simp only [hy, Option.some.injEq] at h
+            subst h
+            simp [SymBool.eval, evalKnown_sound atoms env hA y false hy]
+          | true => simp [hy] at h
+        | none => simp [hy] at h
+  | .or x y, v, h => by
+      dsimp [evalKnown] at h
+      cases hx : evalKnown atoms x with
+      | some vx =>
+        cases vx with
+        | true =>
+          simp only [hx, Option.some.injEq] at h
+          subst h
+          simp [SymBool.eval, evalKnown_sound atoms env hA x true hx]
+        | false =>
+          simp only [hx] at h
+          simp [SymBool.eval, evalKnown_sound atoms env hA x false hx,
+            evalKnown_sound atoms env hA y v h]
+      | none =>
+        simp only [hx] at h
+        cases hy : evalKnown atoms y with
+        | some vy =>
+          cases vy with
+          | true =>
+            simp only [hy, Option.some.injEq] at h
+            subst h
+            simp [SymBool.eval, evalKnown_sound atoms env hA y true hy]
+          | false => simp [hy] at h
+        | none => simp [hy] at h
+  | .ite c t e, v, h => by
+      dsimp [evalKnown] at h
+      cases hc : evalKnown atoms c with
+      | none => simp [hc] at h
+      | some vc =>
+        cases vc with
+        | true =>
+          simp only [hc] at h
+          simp [SymBool.eval, evalKnown_sound atoms env hA c true hc,
+            evalKnown_sound atoms env hA t v h]
+        | false =>
+          simp only [hc] at h
+          simp [SymBool.eval, evalKnown_sound atoms env hA c false hc,
+            evalKnown_sound atoms env hA e v h]
+
+private def extractFirst {α : Type} (pred : α → Bool) : List α → Option (α × List α)
+  | []      => none
+  | x :: xs =>
+      if pred x then some (x, xs)
+      else (extractFirst pred xs).map fun (y, rest) => (y, x :: rest)
+
+private theorem extractFirst_sound {α : Type} {pred : α → Bool} :
+    ∀ {xs : List α} {y : α} {rest : List α},
+      extractFirst pred xs = some (y, rest) →
+      y ∈ xs ∧ ∀ z ∈ rest, z ∈ xs
+  | [], _, _, h => by cases h
+  | x :: xs, y, rest, h => by
+      dsimp [extractFirst] at h
+      split at h
+      · cases h
+        exact ⟨List.mem_cons_self .., fun z hz => List.mem_cons_of_mem _ hz⟩
+      · cases hRec : extractFirst pred xs with
+        | none => simp [hRec] at h
+        | some pr =>
+          rcases pr with ⟨y0, rest0⟩
+          simp only [hRec, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨rfl, rfl⟩
+          rcases extractFirst_sound hRec with ⟨hy, hrest⟩
+          refine ⟨List.mem_cons_of_mem _ hy, fun z hz => ?_⟩
+          rcases List.mem_cons.mp hz with rfl | hz'
+          · exact List.mem_cons_self ..
+          · exact List.mem_cons_of_mem _ (hrest z hz')
+
+private def isReadySplit (atoms : List SymAtom) : Bool × SymBool → Bool
+  | (pos, b) =>
+      if (evalKnown atoms b).isSome then true
+      else match pos, b with
+      | true,  .or x y  => (evalKnown atoms x).isSome || (evalKnown atoms y).isSome
+      | false, .and x y => (evalKnown atoms x).isSome || (evalKnown atoms y).isSome
+      | _,     .ite c _ _ => (evalKnown atoms c).isSome
+      | _,     _        => false
+
+private def pickReadySplit (atoms : List SymAtom) (splits : List (Bool × SymBool)) :
+    Option ((Bool × SymBool) × List (Bool × SymBool)) :=
+  extractFirst (isReadySplit atoms) splits
+
+private theorem pickReadySplit_sound {atoms : List SymAtom} {splits : List (Bool × SymBool)}
+    {sp : Bool × SymBool} {rest : List (Bool × SymBool)}
+    (h : pickReadySplit atoms splits = some (sp, rest)) :
+    sp ∈ splits ∧ ∀ z ∈ rest, z ∈ splits :=
+  extractFirst_sound h
+
+private def isBoolVarIteSplit : Bool × SymBool → Bool
+  | (_, .ite (.atom (.boolVar _ _)) _ _) => true
+  | (_, .ite (.not (.atom (.boolVar _ _))) _ _) => true
+  | _ => false
+
+private def isIteSplit : Bool × SymBool → Bool
+  | (_, .ite _ _ _) => true
+  | _ => false
+
+private def pickBranchSplit (splits : List (Bool × SymBool)) :
+    Option ((Bool × SymBool) × List (Bool × SymBool)) :=
+  match extractFirst isBoolVarIteSplit splits with
+  | some p => some p
+  | none =>
+      match extractFirst isIteSplit splits with
+      | some p => some p
+      | none =>
+          match splits with
+          | []      => none
+          | x :: xs => some (x, xs)
+
+private theorem pickBranchSplit_sound {splits : List (Bool × SymBool)}
+    {sp : Bool × SymBool} {rest : List (Bool × SymBool)}
+    (h : pickBranchSplit splits = some (sp, rest)) :
+    sp ∈ splits ∧ ∀ z ∈ rest, z ∈ splits := by
+  dsimp [pickBranchSplit] at h
+  cases h1 : extractFirst isBoolVarIteSplit splits with
+  | some p1 =>
+    simp only [h1, Option.some.injEq] at h
+    subst h
+    exact extractFirst_sound h1
+  | none =>
+    simp only [h1] at h
+    cases h2 : extractFirst isIteSplit splits with
+    | some p2 =>
+      simp only [h2, Option.some.injEq] at h
+      subst h
+      exact extractFirst_sound h2
+    | none =>
+      simp only [h2] at h
+      cases splits with
+      | nil => cases h
+      | cons x xs =>
+        cases h
+        exact ⟨List.mem_cons_self .., fun z hz => List.mem_cons_of_mem _ hz⟩
 
 private def refuteDFS :
     Nat → Nat → List SymAtom → List (Bool × SymBool) → List (Bool × SymBool) → Option Nat
   | 0, _, _, _, _ => none
   | fuel + 1, budget, atoms, [], splits =>
-      if checkAtomsUnsat atoms then some budget
-      else match splits with
-      | [] => none
-      | (pos, b) :: restSplits =>
-        if budget == 0 then none
-        else match pos, b with
-        | true,  .or x y  =>
-          (refuteDFS fuel (budget - 1) atoms [(true, x)] restSplits).bind fun rem =>
-            refuteDFS fuel rem atoms [(true, y)] restSplits
-        | false, .and x y =>
-          (refuteDFS fuel (budget - 1) atoms [(false, x)] restSplits).bind fun rem =>
-            refuteDFS fuel rem atoms [(false, y)] restSplits
-        | p, .ite c t e   =>
-          (refuteDFS fuel (budget - 1) atoms [(true, c), (p, t)] restSplits).bind fun rem =>
-            refuteDFS fuel rem atoms [(false, c), (p, e)] restSplits
-        | _, _ => none
+      match pickReadySplit atoms splits with
+      | some ((pos, b), restSplits) =>
+          match evalKnown atoms b with
+          | some v =>
+              if v != pos then some budget
+              else refuteDFS fuel budget atoms [] restSplits
+          | none =>
+            match pos, b with
+            | true, .or x y =>
+                match evalKnown atoms x, evalKnown atoms y with
+                | some true, _ | _, some true => refuteDFS fuel budget atoms [] restSplits
+                | some false, _ => refuteDFS fuel budget atoms [(true, y)] restSplits
+                | _, some false => refuteDFS fuel budget atoms [(true, x)] restSplits
+                | none, none => none
+            | false, .and x y =>
+                match evalKnown atoms x, evalKnown atoms y with
+                | some false, _ | _, some false => refuteDFS fuel budget atoms [] restSplits
+                | some true, _ => refuteDFS fuel budget atoms [(false, y)] restSplits
+                | _, some true => refuteDFS fuel budget atoms [(false, x)] restSplits
+                | none, none => none
+            | p, .ite c t e =>
+                match evalKnown atoms c with
+                | some true  => refuteDFS fuel budget atoms [(p, t)] restSplits
+                | some false => refuteDFS fuel budget atoms [(p, e)] restSplits
+                | none       => none
+            | _, _ => none
+      | none =>
+          if checkAtomsUnsat atoms then some budget
+          else match pickBranchSplit splits with
+          | none => none
+          | some ((pos, b), restSplits) =>
+            if budget == 0 then none
+            else match pos, b with
+            | true, .or x y =>
+                (refuteDFS fuel (budget - 1) atoms [(true, x)] restSplits).bind fun rem =>
+                  refuteDFS fuel rem atoms [(false, x), (true, y)] restSplits
+            | false, .and x y =>
+                (refuteDFS fuel (budget - 1) atoms [(false, x)] restSplits).bind fun rem =>
+                  refuteDFS fuel rem atoms [(true, x), (false, y)] restSplits
+            | p, .ite c t e =>
+                (refuteDFS fuel (budget - 1) atoms [(true, c), (p, t)] restSplits).bind fun rem =>
+                  refuteDFS fuel rem atoms [(false, c), (p, e)] restSplits
+            | _, _ => none
   | fuel + 1, budget, atoms, (pos, b) :: restWork, splits =>
       match pos, b with
       | true,  .const false => some budget
@@ -1769,10 +2007,13 @@ private def refuteDFS :
       | true,  .const true  => refuteDFS fuel budget atoms restWork splits
       | false, .const false => refuteDFS fuel budget atoms restWork splits
       | p,     .not x       => refuteDFS fuel budget atoms ((!p, x) :: restWork) splits
-      | true,  .atom a      => refuteDFS fuel budget (if a ∈ atoms then atoms else a :: atoms) restWork splits
+      | true,  .atom a      =>
+          if a.negate ∈ atoms then some budget
+          else refuteDFS fuel budget (if a ∈ atoms then atoms else a :: atoms) restWork splits
       | false, .atom a      =>
           let na := a.negate
-          refuteDFS fuel budget (if na ∈ atoms then atoms else na :: atoms) restWork splits
+          if a ∈ atoms then some budget
+          else refuteDFS fuel budget (if na ∈ atoms then atoms else na :: atoms) restWork splits
       | true,  .and x y     => refuteDFS fuel budget atoms ((true, x) :: (true, y) :: restWork) splits
       | false, .or x y      => refuteDFS fuel budget atoms ((false, x) :: (false, y) :: restWork) splits
       | p,     other        => refuteDFS fuel budget atoms restWork ((p, other) :: splits)
@@ -1786,59 +2027,180 @@ private theorem refuteDFS_sound :
   | 0, _, _, _, _, _, h, _, _, _, _ => by cases h
   | fuel + 1, budget, atoms, [], splits, rem, h, env, hA, _, hS => by
       dsimp [refuteDFS] at h
-      cases hu : checkAtomsUnsat atoms with
-      | true => exact checkAtomsUnsat_sound atoms hu env hA
-      | false =>
-        simp only [hu, Bool.false_eq_true, ↓reduceIte] at h
-        cases splits with
-        | nil => cases h
-        | cons sp restS =>
-          rcases sp with ⟨pos, b⟩; dsimp at h
-          cases hb0 : (budget == 0) with
-          | true => simp [hb0] at h
-          | false =>
-            simp only [hb0, Bool.false_eq_true, ↓reduceIte] at h
-            have hsp := hS (pos, b) (List.mem_cons_self ..)
-            have hR : ∀ p ∈ restS, p.2.eval env = p.1 := fun p hp => hS p (List.mem_cons_of_mem _ hp)
-            cases pos <;> cases b <;> try cases h
-            · rename_i x y
-              cases h1 : refuteDFS fuel (budget - 1) atoms [(false, x)] restS with
-              | none => simp [h1] at h
-              | some r1 =>
-                simp only [h1, Option.bind_some] at h
-                cases hx : x.eval env
-                · exact refuteDFS_sound fuel (budget - 1) atoms [(false, x)] restS r1 h1 env hA (by simp [hx]) hR
-                · have hy : y.eval env = false := by simp [SymBool.eval, hx] at hsp; exact hsp
-                  exact refuteDFS_sound fuel r1 atoms [(false, y)] restS rem h env hA (by simp [hy]) hR
-            · rename_i c t e
-              cases h1 : refuteDFS fuel (budget - 1) atoms [(true, c), (false, t)] restS with
-              | none => simp [h1] at h
-              | some r1 =>
-                simp only [h1, Option.bind_some] at h
-                cases hc : c.eval env
-                · have he : e.eval env = false := by simp [SymBool.eval, hc] at hsp; exact hsp
-                  exact refuteDFS_sound fuel r1 atoms [(false, c), (false, e)] restS rem h env hA (by simp [hc, he]) hR
-                · have ht : t.eval env = false := by simp [SymBool.eval, hc] at hsp; exact hsp
-                  exact refuteDFS_sound fuel (budget - 1) atoms [(true, c), (false, t)] restS r1 h1 env hA (by simp [hc, ht]) hR
-            · rename_i x y
-              cases h1 : refuteDFS fuel (budget - 1) atoms [(true, x)] restS with
-              | none => simp [h1] at h
-              | some r1 =>
-                simp only [h1, Option.bind_some] at h
-                cases hx : x.eval env
-                · have hy : y.eval env = true := by simp [SymBool.eval, hx] at hsp; exact hsp
-                  exact refuteDFS_sound fuel r1 atoms [(true, y)] restS rem h env hA (by simp [hy]) hR
-                · exact refuteDFS_sound fuel (budget - 1) atoms [(true, x)] restS r1 h1 env hA (by simp [hx]) hR
-            · rename_i c t e
-              cases h1 : refuteDFS fuel (budget - 1) atoms [(true, c), (true, t)] restS with
-              | none => simp [h1] at h
-              | some r1 =>
-                simp only [h1, Option.bind_some] at h
-                cases hc : c.eval env
-                · have he : e.eval env = true := by simp [SymBool.eval, hc] at hsp; exact hsp
-                  exact refuteDFS_sound fuel r1 atoms [(false, c), (true, e)] restS rem h env hA (by simp [hc, he]) hR
-                · have ht : t.eval env = true := by simp [SymBool.eval, hc] at hsp; exact hsp
-                  exact refuteDFS_sound fuel (budget - 1) atoms [(true, c), (true, t)] restS r1 h1 env hA (by simp [hc, ht]) hR
+      cases hReady : pickReadySplit atoms splits with
+      | some pr =>
+        rcases pr with ⟨⟨pos, b⟩, restS⟩
+        simp only [hReady] at h
+        rcases pickReadySplit_sound hReady with ⟨hMem, hSub⟩
+        have hsp : b.eval env = pos := hS (pos, b) hMem
+        have hR : ∀ p ∈ restS, p.2.eval env = p.1 := fun p hp => hS p (hSub p hp)
+        cases hEvB : evalKnown atoms b with
+        | some v =>
+          simp only [hEvB] at h
+          have hv : b.eval env = v := evalKnown_sound atoms env hA b v hEvB
+          split at h
+          · rename_i hne
+            rw [hv] at hsp
+            cases v <;> cases pos <;> simp at hsp hne
+          · exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+        | none =>
+          simp only [hEvB] at h
+          cases pos <;> cases b <;> try cases h
+          · rename_i x y
+            cases hx : evalKnown atoms x with
+            | some vx =>
+              cases vx with
+              | false =>
+                simp only [hx] at h
+                exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+              | true =>
+                have hxt : x.eval env = true := evalKnown_sound atoms env hA x true hx
+                have hyf : y.eval env = false := by simp [SymBool.eval, hxt] at hsp; exact hsp
+                cases hy : evalKnown atoms y with
+                | some vy =>
+                  cases vy with
+                  | false =>
+                    simp only [hx, hy] at h
+                    exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+                  | true =>
+                    simp only [hx, hy] at h
+                    exact refuteDFS_sound fuel budget atoms [(false, y)] restS rem h env hA (by simp [hyf]) hR
+                | none =>
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [(false, y)] restS rem h env hA (by simp [hyf]) hR
+            | none =>
+              cases hy : evalKnown atoms y with
+              | some vy =>
+                cases vy with
+                | false =>
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+                | true =>
+                  have hyt : y.eval env = true := evalKnown_sound atoms env hA y true hy
+                  have hxf : x.eval env = false := by simp [SymBool.eval, hyt] at hsp; exact hsp
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [(false, x)] restS rem h env hA (by simp [hxf]) hR
+              | none => simp [hx, hy] at h
+          · rename_i c t e
+            cases hc : evalKnown atoms c with
+            | none => simp [hc] at h
+            | some vc =>
+              have hcv : c.eval env = vc := evalKnown_sound atoms env hA c vc hc
+              cases vc with
+              | true =>
+                simp only [hc] at h
+                have htf : t.eval env = false := by simp [SymBool.eval, hcv] at hsp; exact hsp
+                exact refuteDFS_sound fuel budget atoms [(false, t)] restS rem h env hA (by simp [htf]) hR
+              | false =>
+                simp only [hc] at h
+                have hef : e.eval env = false := by simp [SymBool.eval, hcv] at hsp; exact hsp
+                exact refuteDFS_sound fuel budget atoms [(false, e)] restS rem h env hA (by simp [hef]) hR
+          · rename_i x y
+            cases hx : evalKnown atoms x with
+            | some vx =>
+              cases vx with
+              | true =>
+                simp only [hx] at h
+                exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+              | false =>
+                have hxf : x.eval env = false := evalKnown_sound atoms env hA x false hx
+                have hyt : y.eval env = true := by simp [SymBool.eval, hxf] at hsp; exact hsp
+                cases hy : evalKnown atoms y with
+                | some vy =>
+                  cases vy with
+                  | true =>
+                    simp only [hx, hy] at h
+                    exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+                  | false =>
+                    simp only [hx, hy] at h
+                    exact refuteDFS_sound fuel budget atoms [(true, y)] restS rem h env hA (by simp [hyt]) hR
+                | none =>
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [(true, y)] restS rem h env hA (by simp [hyt]) hR
+            | none =>
+              cases hy : evalKnown atoms y with
+              | some vy =>
+                cases vy with
+                | true =>
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [] restS rem h env hA (fun _ hm => nomatch hm) hR
+                | false =>
+                  have hyf : y.eval env = false := evalKnown_sound atoms env hA y false hy
+                  have hxt : x.eval env = true := by simp [SymBool.eval, hyf] at hsp; exact hsp
+                  simp only [hx, hy] at h
+                  exact refuteDFS_sound fuel budget atoms [(true, x)] restS rem h env hA (by simp [hxt]) hR
+              | none => simp [hx, hy] at h
+          · rename_i c t e
+            cases hc : evalKnown atoms c with
+            | none => simp [hc] at h
+            | some vc =>
+              have hcv : c.eval env = vc := evalKnown_sound atoms env hA c vc hc
+              cases vc with
+              | true =>
+                simp only [hc] at h
+                have htt : t.eval env = true := by simp [SymBool.eval, hcv] at hsp; exact hsp
+                exact refuteDFS_sound fuel budget atoms [(true, t)] restS rem h env hA (by simp [htt]) hR
+              | false =>
+                simp only [hc] at h
+                have het : e.eval env = true := by simp [SymBool.eval, hcv] at hsp; exact hsp
+                exact refuteDFS_sound fuel budget atoms [(true, e)] restS rem h env hA (by simp [het]) hR
+      | none =>
+        simp only [hReady] at h
+        cases hu : checkAtomsUnsat atoms with
+        | true => exact checkAtomsUnsat_sound atoms hu env hA
+        | false =>
+          simp only [hu, Bool.false_eq_true, ↓reduceIte] at h
+          cases hPick : pickBranchSplit splits with
+          | none => simp [hPick] at h
+          | some pr =>
+            rcases pr with ⟨⟨pos, b⟩, restS⟩
+            simp only [hPick] at h
+            cases hb0 : (budget == 0) with
+            | true => simp [hb0] at h
+            | false =>
+              simp only [hb0, Bool.false_eq_true, ↓reduceIte] at h
+              rcases pickBranchSplit_sound hPick with ⟨hMem, hSub⟩
+              have hsp : b.eval env = pos := hS (pos, b) hMem
+              have hR : ∀ p ∈ restS, p.2.eval env = p.1 := fun p hp => hS p (hSub p hp)
+              cases pos <;> cases b <;> try cases h
+              · rename_i x y
+                cases h1 : refuteDFS fuel (budget - 1) atoms [(false, x)] restS with
+                | none => simp [h1] at h
+                | some r1 =>
+                  simp only [h1, Option.bind_some] at h
+                  cases hx : x.eval env
+                  · exact refuteDFS_sound fuel (budget - 1) atoms [(false, x)] restS r1 h1 env hA (by simp [hx]) hR
+                  · have hy : y.eval env = false := by simp [SymBool.eval, hx] at hsp; exact hsp
+                    exact refuteDFS_sound fuel r1 atoms [(true, x), (false, y)] restS rem h env hA (by simp [hx, hy]) hR
+              · rename_i c t e
+                cases h1 : refuteDFS fuel (budget - 1) atoms [(true, c), (false, t)] restS with
+                | none => simp [h1] at h
+                | some r1 =>
+                  simp only [h1, Option.bind_some] at h
+                  cases hc : c.eval env
+                  · have he : e.eval env = false := by simp [SymBool.eval, hc] at hsp; exact hsp
+                    exact refuteDFS_sound fuel r1 atoms [(false, c), (false, e)] restS rem h env hA (by simp [hc, he]) hR
+                  · have ht : t.eval env = false := by simp [SymBool.eval, hc] at hsp; exact hsp
+                    exact refuteDFS_sound fuel (budget - 1) atoms [(true, c), (false, t)] restS r1 h1 env hA (by simp [hc, ht]) hR
+              · rename_i x y
+                cases h1 : refuteDFS fuel (budget - 1) atoms [(true, x)] restS with
+                | none => simp [h1] at h
+                | some r1 =>
+                  simp only [h1, Option.bind_some] at h
+                  cases hx : x.eval env
+                  · have hy : y.eval env = true := by simp [SymBool.eval, hx] at hsp; exact hsp
+                    exact refuteDFS_sound fuel r1 atoms [(false, x), (true, y)] restS rem h env hA (by simp [hx, hy]) hR
+                  · exact refuteDFS_sound fuel (budget - 1) atoms [(true, x)] restS r1 h1 env hA (by simp [hx]) hR
+              · rename_i c t e
+                cases h1 : refuteDFS fuel (budget - 1) atoms [(true, c), (true, t)] restS with
+                | none => simp [h1] at h
+                | some r1 =>
+                  simp only [h1, Option.bind_some] at h
+                  cases hc : c.eval env
+                  · have he : e.eval env = true := by simp [SymBool.eval, hc] at hsp; exact hsp
+                    exact refuteDFS_sound fuel r1 atoms [(false, c), (true, e)] restS rem h env hA (by simp [hc, he]) hR
+                  · have ht : t.eval env = true := by simp [SymBool.eval, hc] at hsp; exact hsp
+                    exact refuteDFS_sound fuel (budget - 1) atoms [(true, c), (true, t)] restS r1 h1 env hA (by simp [hc, ht]) hR
   | fuel + 1, budget, atoms, (pos, b) :: restW, splits, rem, h, env, hA, hW, hS => by
       have hH := hW (pos, b) (List.mem_cons_self ..)
       have hT : ∀ p ∈ restW, p.2.eval env = p.1 := fun p hp => hW p (List.mem_cons_of_mem _ hp)
@@ -1848,35 +2210,63 @@ private theorem refuteDFS_sound :
         · exact refuteDFS_sound fuel budget atoms restW splits rem h env hA hT hS
         · simp [SymBool.eval] at hH
       · rename_i a
-        have hna : a.negate.holds env := by
-          rw [← SymAtom.evalBool_eq_true_iff, SymAtom.evalBool_negate]; simp [SymBool.eval] at hH; simp [hH]
-        exact refuteDFS_sound fuel budget _ restW splits rem h env
-          (by split; exact hA; intro x hx; rcases List.mem_cons.mp hx with rfl | hx'; exact hna; exact hA x hx') hT hS
+        dsimp only at h
+        split at h
+        · rename_i haIn
+          have hat : a.evalBool env = true := (SymAtom.evalBool_eq_true_iff env a).mpr (hA a haIn)
+          simp [SymBool.eval, hat] at hH
+        · have hna : a.negate.holds env := by
+            rw [← SymAtom.evalBool_eq_true_iff, SymAtom.evalBool_negate]
+            simp [SymBool.eval] at hH
+            simp [hH]
+          exact refuteDFS_sound fuel budget _ restW splits rem h env
+            (by split; exact hA; intro x hx; rcases List.mem_cons.mp hx with rfl | hx'; exact hna; exact hA x hx') hT hS
       · rename_i x
         have hx : x.eval env = true := by simp [SymBool.eval] at hH; exact hH
         exact refuteDFS_sound fuel budget atoms ((true, x) :: restW) splits rem h env hA
           (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hx; exact hT p hp') hS
       · exact refuteDFS_sound fuel budget atoms restW ((false, _) :: splits) rem h env hA hT
           (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hH; exact hS p hp')
-      · rename_i x y; simp only [SymBool.eval, Bool.or_eq_false_iff] at hH
+      · rename_i x y
+        simp only [SymBool.eval, Bool.or_eq_false_iff] at hH
         exact refuteDFS_sound fuel budget atoms ((false, x) :: (false, y) :: restW) splits rem h env hA
-          (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp1; exact hH.1; rcases List.mem_cons.mp hp1 with rfl | hp2; exact hH.2; exact hT p hp2) hS
+          (fun p hp => by
+            rcases List.mem_cons.mp hp with rfl | hp1
+            · exact hH.1
+            · rcases List.mem_cons.mp hp1 with rfl | hp2
+              · exact hH.2
+              · exact hT p hp2) hS
       · exact refuteDFS_sound fuel budget atoms restW ((false, _) :: splits) rem h env hA hT
           (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hH; exact hS p hp')
       · rename_i v; cases v
         · simp [SymBool.eval] at hH
         · exact refuteDFS_sound fuel budget atoms restW splits rem h env hA hT hS
       · rename_i a
-        have ha : a.holds env := (SymAtom.evalBool_eq_true_iff env a).mp hH
-        exact refuteDFS_sound fuel budget _ restW splits rem h env
-          (by split; exact hA; intro x hx; rcases List.mem_cons.mp hx with rfl | hx'; exact ha; exact hA x hx') hT hS
+        dsimp only at h
+        split at h
+        · rename_i hnaIn
+          have hna : a.negate.evalBool env = true :=
+            (SymAtom.evalBool_eq_true_iff env a.negate).mpr (hA a.negate hnaIn)
+          rw [SymAtom.evalBool_negate] at hna
+          simp [SymBool.eval] at hH
+          rw [hH] at hna
+          cases hna
+        · have ha : a.holds env := (SymAtom.evalBool_eq_true_iff env a).mp hH
+          exact refuteDFS_sound fuel budget _ restW splits rem h env
+            (by split; exact hA; intro x hx; rcases List.mem_cons.mp hx with rfl | hx'; exact ha; exact hA x hx') hT hS
       · rename_i x
         have hx : x.eval env = false := by simp [SymBool.eval] at hH; exact hH
         exact refuteDFS_sound fuel budget atoms ((false, x) :: restW) splits rem h env hA
           (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hx; exact hT p hp') hS
-      · rename_i x y; simp only [SymBool.eval, Bool.and_eq_true] at hH
+      · rename_i x y
+        simp only [SymBool.eval, Bool.and_eq_true] at hH
         exact refuteDFS_sound fuel budget atoms ((true, x) :: (true, y) :: restW) splits rem h env hA
-          (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp1; exact hH.1; rcases List.mem_cons.mp hp1 with rfl | hp2; exact hH.2; exact hT p hp2) hS
+          (fun p hp => by
+            rcases List.mem_cons.mp hp with rfl | hp1
+            · exact hH.1
+            · rcases List.mem_cons.mp hp1 with rfl | hp2
+              · exact hH.2
+              · exact hT p hp2) hS
       · exact refuteDFS_sound fuel budget atoms restW ((true, _) :: splits) rem h env hA hT
           (fun p hp => by rcases List.mem_cons.mp hp with rfl | hp'; exact hH; exact hS p hp')
       · exact refuteDFS_sound fuel budget atoms restW ((true, _) :: splits) rem h env hA hT
@@ -1884,8 +2274,9 @@ private theorem refuteDFS_sound :
 
 private def symCheckFuel (guards : List SymBool) (goal : SymBool) (maxBranches : Nat) : Nat :=
   let sz := goal.size + guards.foldl (fun acc g => acc + g.size) 0
-  (maxBranches * 2 + 2) * (sz * 3 + 8) + 64
+  (maxBranches * 2 + 2) * (sz * 4 + 16) + 256
 
+/-- Certified unit-propagating guarded boolean validity checker backed by `checkAtomsUnsat_sound`. -/
 def symCheckGuardedBool (guards : List SymBool) (goal : SymBool) (maxBranches : Nat := 128) : Bool :=
   (refuteDFS (symCheckFuel guards goal maxBranches) maxBranches []
     ((false, goal) :: guards.map (true, ·)) []).isSome
