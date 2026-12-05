@@ -21,6 +21,9 @@ import Residual.Kernel.Effect
        (`runScriptedValEff_exec`, `runScriptedValEff_balanced`) with proved observable trace
        and outcome agreement (`runScriptedValEff_obs_eq`, `runScriptedValEff_obs_eq_id`,
        `valEff_parametric_secret_run_obs_eq`).
+    6. Language-agnostic polymorphic sequential fail-fast list traversal (`valEffForEach`) with
+       capability containment (`valEffForEach_usesOnly`), congruence (`valEffForEach_congr`),
+       and relational non-interference (`valEffForEach_valEffRel`).
 
   Layer: `Bridge` (connects `Kernel.{Boundary, Effect}` to `Algebra.Cert`).
 -/
@@ -1802,5 +1805,65 @@ theorem valEff_parametric_secret_run_obs_eq
   runScriptedValEff_obs_eq_id extObs resObs extH resH hExtSecret hResSecret
     (valEff_parametric_secret_noninterference fallback isSecretTag extObs resObs Eq
       hNoElim build γ₁ γ₂ hEnv)
+
+/-! ## 6. Polymorphic Sequential List Traversal (`valEffForEach`) -/
+
+/-- Language-agnostic polymorphic sequential fail-fast list traversal built purely from
+    `ValEff.pure` and `ValEff.bind`. -/
+def valEffForEach {Ext Res Val α : Type}
+    (nilVal : Val) (consVal : Val → Val → Val)
+    (f : α → ValEff Ext Res Val) : List α → ValEff Ext Res Val
+  | [] => .pure nilVal
+  | a :: rest =>
+      .bind (f a) fun vb =>
+        .bind (valEffForEach nilVal consVal f rest) fun vr =>
+          .pure (consVal vb vr)
+
+/-- Static capability containment for `valEffForEach`: if every element effect stays within
+    `(extAllowed, resAllowed)`, the whole list traversal stays within `(extAllowed, resAllowed)`. -/
+theorem valEffForEach_usesOnly {Ext Res Val α : Type}
+    (extAllowed : Ext → Prop) (resAllowed : Res → Prop)
+    (nilVal : Val) (consVal : Val → Val → Val)
+    (f : α → ValEff Ext Res Val)
+    (hf : ∀ a, UsesOnly extAllowed resAllowed (f a)) :
+    ∀ xs : List α, UsesOnly extAllowed resAllowed (valEffForEach nilVal consVal f xs)
+  | [] => .pure
+  | a :: rest =>
+      .bind (hf a) fun _ =>
+        .bind (valEffForEach_usesOnly extAllowed resAllowed nilVal consVal f hf rest) fun _ =>
+          .pure
+
+/-- Pointwise congruence for `valEffForEach`. -/
+theorem valEffForEach_congr {Ext Res Val α : Type}
+    (nilVal : Val) (consVal : Val → Val → Val)
+    {f₁ f₂ : α → ValEff Ext Res Val}
+    (hf : ∀ a, f₁ a = f₂ a) :
+    ∀ xs : List α,
+      valEffForEach nilVal consVal f₁ xs = valEffForEach nilVal consVal f₂ xs
+  | [] => rfl
+  | a :: rest => by
+      simp only [valEffForEach, hf a, valEffForEach_congr nilVal consVal hf rest]
+
+/-- Relational trace non-interference for `valEffForEach`: `ListRel itemRel`-related inputs and
+    `ValEffRel`-preserving element callbacks yield `ValEffRel`-related traversal trees. -/
+theorem valEffForEach_valEffRel {Ext Res Val α : Type}
+    (extObs : Ext → Prop) (resObs : Res → Prop)
+    (itemRel : α → α → Prop) (valRel : Val → Val → Prop)
+    (nilVal : Val) (consVal : Val → Val → Val)
+    (hNil : valRel nilVal nilVal)
+    (hCons : ∀ v₁ v₂ r₁ r₂, valRel v₁ v₂ → valRel r₁ r₂ →
+      valRel (consVal v₁ r₁) (consVal v₂ r₂))
+    {f₁ f₂ : α → ValEff Ext Res Val}
+    (hf : ∀ a₁ a₂, itemRel a₁ a₂ → ValEffRel extObs resObs valRel (f₁ a₁) (f₂ a₂)) :
+    ∀ {xs₁ xs₂ : List α}, ListRel itemRel xs₁ xs₂ →
+      ValEffRel extObs resObs valRel
+        (valEffForEach nilVal consVal f₁ xs₁)
+        (valEffForEach nilVal consVal f₂ xs₂)
+  | [], [], .nil => .pure hNil
+  | _ :: _, _ :: _, .cons ha hrest =>
+      .bind (hf _ _ ha) fun _ _ hv =>
+        .bind (valEffForEach_valEffRel extObs resObs itemRel valRel nilVal consVal hNil hCons hf hrest)
+          fun _ _ hvr =>
+            .pure (hCons _ _ _ _ hv hvr)
 
 end Residual
